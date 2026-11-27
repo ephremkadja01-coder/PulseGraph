@@ -1,12 +1,19 @@
 # PulseGraph
 
-[![Python](https://shields.io)](https://python.org)
-[![PyTorch](https://shields.io)](https://pytorch.org)
-[![PyTorch Geometric](https://shields.io)](https://pyg.org)
-[![FastAPI](https://shields.io)](https://tiangolo.com)
-[![Hugging Face Spaces](https://shields.io)](https://huggingface.co)
-[![Methodology](https://shields.io)](#6-methodology-and-governance)
-[![License](https://shields.io)](LICENSE)
+<div align="center">
+
+[![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white)](https://pytorch.org/)
+[![PyTorch Geometric](https://img.shields.io/badge/PyG-Graph_Neural_Networks-3C5280?style=for-the-badge&logo=pytorch&logoColor=white)](https://pyg.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![OSMnx](https://img.shields.io/badge/OSMnx-Road_Networks-4CAF50?style=for-the-badge&logo=openstreetmap&logoColor=white)](https://osmnx.readthedocs.io/)
+[![NetworkX](https://img.shields.io/badge/NetworkX-Graph_Theory-005571?style=for-the-badge&logo=networkx&logoColor=white)](https://networkx.org/)
+[![Pytest](https://img.shields.io/badge/Pytest-Testing-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white)](https://pytest.org/)
+[![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
+[![PWA](https://img.shields.io/badge/PWA-Mobile_Offline-5A0FC8?style=for-the-badge&logo=pwa&logoColor=white)](https://web.dev/progressive-web-apps/)
+[![Project status](https://img.shields.io/badge/Status-In_Development-orange?style=for-the-badge)](#)
+[![Geographic focus](https://img.shields.io/badge/Focus-Abidjan,_C%C3%B4te_d'Ivoire-FCD116?style=for-the-badge&labelColor=3B8AC4)](https://www.openstreetmap.org/search?query=Abidjan)
+
+</div>
 
 **Geospatial Artificial Intelligence System for Spatio-Temporal Traffic Forecasting and Urban Last-Mile Delivery Route Optimization.**
 
@@ -174,11 +181,6 @@ pytest tests/
 
 Project execution follows the **CRISP-DM** (*Cross-Industry Standard Process for Data Mining*) lifecycle, tracked via a five-stage Kanban workflow (*Backlog*, *To Do*, *In Progress*, *Mathematical Validation*, *Done*).
 
-• Phase 1 (Business & Data Understanding): Functional specifications, OSM topological extraction, and exploratory spatial analysis.
-• Phase 2 (Data Preparation & Linear Algebra): Spectral matrix construction ($\mathbf{A}, \mathbf{D}, \mathbf{L}$), betweenness centrality computation, and leak-free chronological sliding windows.
-• Phase 3 (Spatio-Temporal Modeling): Training and regularization of the ST-GCN architecture in PyTorch Geometric.
-• Phase 4 (Routing & Resilience Evaluation): Implementation of Dynamic A*, VRP multi-stop sequencing, and bridge/artery outage simulations.
-• Phase 5 (Production Deployment): Containerized FastAPI deployment on Hugging Face Spaces and mobile PWA rollout.
 
 * **Phase 1 (Business & Data Understanding)**: Functional specifications, OSM topological extraction, and exploratory spatial analysis.
 * **Phase 2 (Data Preparation & Linear Algebra)**: Spectral matrix construction ($\mathbf{A}, \mathbf{D}, \mathbf{L}$), betweenness centrality computation, and leak-free chronological sliding windows.
