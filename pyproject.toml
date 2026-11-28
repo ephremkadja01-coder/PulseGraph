@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pulsegraph"
+version = "0.1.0"
+description = "Spatio-Temporal Graph Neural Networks for Urban Traffic Forecasting and Delivery Routing"
+authors = [{name = "Ephrem"}]
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+where = ["src"]
