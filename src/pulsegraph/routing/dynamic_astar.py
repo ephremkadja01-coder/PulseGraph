@@ -5,10 +5,14 @@ import networkx as nx
 from pulsegraph.config import CENTRALITY_PATH
 
 
+def load_centrality_scores() -> dict[str, float]:
+    if CENTRALITY_PATH.exists():
+        with open(CENTRALITY_PATH, "r", encoding="utf-8") as f:
+            return json.load(f).get("full_scores", {})
+    return {}
+
+
 def haversine_seconds(lat1: float, lon1: float, lat2: float, lon2: float, max_speed_kmh: float = 90.0) -> float:
-    """
-    Heuristique admissible A* : temps minimal theorique a vol d'oiseau (en secondes).
-    """
     r = 6371000.0
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
     dphi = math.radians(lat2 - lat1)
@@ -18,23 +22,35 @@ def haversine_seconds(lat1: float, lon1: float, lat2: float, lon2: float, max_sp
     return dist_m / (max_speed_kmh / 3.6)
 
 
-def get_dynamic_edge_travel_time(
+def compute_spatiotemporal_edge_cost(
     edge_data: dict,
+    edge_key: str,
     arrival_offset_sec: float,
-    speed_multipliers: dict[int, float] | None = None,
+    speed_multipliers: dict[int, float] | None,
+    centrality_scores: dict[str, float],
+    max_centrality: float,
 ) -> float:
     """
-    Calcule le temps de traversee dynamique (en secondes) d'une arete selon
-    le creneau futur (tranches de 15 min) ou le livreur l'aborde.
+    Cout spatio-temporel intelligent :
+    Combine la prediction temporelle ST-GCN (par tranche de 15 min) avec la vulnerabilite
+    topologique de l'arete (Betweenness Centrality). Les axes critiques saturent plus vite
+    en heure de pointe que les voies de degagement.
     """
     base_tt = float(edge_data.get("travel_time", 10.0))
     if not speed_multipliers:
         return base_tt
 
-    # Determination du palier temporel (0: 0-15min, 1: 15-30min, 2: 30-45min, 3: 45min+)
-    slot = min(int(arrival_offset_sec // 900), max(speed_multipliers.keys()))
-    factor = max(speed_multipliers.get(slot, 1.0), 0.15)  # Plancher de securite 15% vitesse libre
-    return base_tt / factor
+    max_slot = max(speed_multipliers.keys())
+    slot = min(int(arrival_offset_sec // 900), max_slot)
+    temporal_factor = speed_multipliers.get(slot, 1.0)
+
+    # Sensibilite spatiale : plus la centralite de l'axe est elevee, plus la chute de vitesse est forte
+    norm_bc = (centrality_scores.get(edge_key, 0.0) / max_centrality) if max_centrality > 0 else 0.0
+    congestion_drop = max(0.0, 1.0 - temporal_factor)
+    spatial_penalty = 1.0 + 1.8 * norm_bc  # Jusqu'a 2.8x plus sensible sur les ponts/autoroutes
+
+    effective_factor = max(1.0 - (congestion_drop * spatial_penalty), 0.15)
+    return base_tt / effective_factor
 
 
 def time_dependent_astar(
@@ -43,16 +59,18 @@ def time_dependent_astar(
     target: int,
     speed_multipliers: dict[int, float] | None = None,
     blocked_edges: set[tuple[int, int]] | None = None,
+    centrality_scores: dict[str, float] | None = None,
 ) -> dict:
     """
-    Algorithme A* dependant du temps (Time-Dependent Shortest Path) sur le graphe d'Abidjan.
-    Retourne le chemin, la duree totale (s), la distance (m) et le score de risque topologique.
+    Algorithme A* Spatio-Temporel (Time-Dependent Shortest Path).
     """
     blocked_edges = blocked_edges or set()
+    centrality_scores = centrality_scores if centrality_scores is not None else load_centrality_scores()
+    max_bc = max(centrality_scores.values()) if centrality_scores else 1.0
+
     target_lat = float(G.nodes[target]["y"])
     target_lon = float(G.nodes[target]["x"])
 
-    # File de priorite : (f_score, g_score_sec, current_node)
     open_heap = [(0.0, 0.0, source)]
     g_scores = {source: 0.0}
     came_from = {}
@@ -70,10 +88,12 @@ def time_dependent_astar(
             if (u, v) in blocked_edges:
                 continue
 
-            #Selection de la meilleure arête parallele (MultiDiGraph)
+            edge_key = f"{u}->{v}"
             best_edge_tt = float("inf")
             for _, edge_data in G[u][v].items():
-                tt = get_dynamic_edge_travel_time(edge_data, current_time, speed_multipliers)
+                tt = compute_spatiotemporal_edge_cost(
+                    edge_data, edge_key, current_time, speed_multipliers, centrality_scores, max_bc
+                )
                 if tt < best_edge_tt:
                     best_edge_tt = tt
 
@@ -85,28 +105,21 @@ def time_dependent_astar(
                 heapq.heappush(open_heap, (tentative_time + h, tentative_time, v))
 
     if target not in g_scores:
-        return {"found": False, "path": [], "duration_sec": float("inf"), "distance_m": 0.0, "risk_score": 1.0}
+        return {"found": False, "path": [], "duration_sec": float("inf"), "duration_min": float("inf"), "distance_km": 0.0, "risk_score": 1.0}
 
-    # Reconstruction du chemin et calcul des indicateurs
     path = [target]
     while path[-1] != source:
         path.append(came_from[path[-1]])
     path.reverse()
 
     total_dist = 0.0
-    centrality_scores = {}
-    if CENTRALITY_PATH.exists():
-        with open(CENTRALITY_PATH, "r", encoding="utf-8") as f:
-            centrality_scores = json.load(f).get("full_scores", {})
-
     edge_risks = []
-    for i in range(len(path) - 1):
-        u, v = path[i], path[i + 1]
+    for u, v in zip(path[:-1], path[1:]):
         edge_data = min(G[u][v].values(), key=lambda d: float(d.get("travel_time", 10.0)))
         total_dist += float(edge_data.get("length", 0.0))
-        edge_risks.append(centrality_scores.get(f"{u}->{v}", 0.0))
+        edge_risks.append(centrality_scores.get(f"{u}->{v}", 0.0) / max_bc)
 
-    avg_risk = round(min(sum(edge_risks) / max(len(edge_risks), 1) * 10.0, 1.0), 3)
+    avg_risk = round(min(sum(edge_risks) / max(len(edge_risks), 1), 1.0), 3)
 
     return {
         "found": True,
@@ -116,3 +129,25 @@ def time_dependent_astar(
         "distance_km": round(total_dist / 1000.0, 2),
         "risk_score": avg_risk,
     }
+
+
+def evaluate_fixed_path_under_real_traffic(
+    G: nx.MultiDiGraph,
+    path: list[int],
+    real_speed_multipliers: dict[int, float],
+    centrality_scores: dict[str, float] | None = None,
+) -> float:
+    """
+    Evalue le temps reel (en minutes) que met un livreur suivant aveuglement un itineraire
+    statique (GPS classique) lorsqu'il rencontre la congestion future reelle.
+    """
+    centrality_scores = centrality_scores if centrality_scores is not None else load_centrality_scores()
+    max_bc = max(centrality_scores.values()) if centrality_scores else 1.0
+
+    elapsed_sec = 0.0
+    for u, v in zip(path[:-1], path[1:]):
+        edge_data = min(G[u][v].values(), key=lambda d: float(d.get("travel_time", 10.0)))
+        elapsed_sec += compute_spatiotemporal_edge_cost(
+            edge_data, f"{u}->{v}", elapsed_sec, real_speed_multipliers, centrality_scores, max_bc
+        )
+    return round(elapsed_sec / 60.0, 1)

@@ -1,22 +1,29 @@
 import json
 import osmnx as ox
-from pulsegraph.config import INTERIM_GRAPH_PATH, CENTRALITY_PATH, PROCESSED_DIR
+from pulsegraph.config import INTERIM_GRAPH_PATH, PROCESSED_DIR
 from pulsegraph.routing.vrp_optimizer import optimize_multi_drop_delivery
 
 
-def run_abidjan_resilience_benchmark():
+def get_corridor_edges(G, road_keyword: str) -> set[tuple[int, int]]:
     """
-    Execute un benchmark de livraison multi-colis sur le reseau reel d'Abidjan :
-    1. Scenario nominal (heure de pointe) : PulseGraph (VRP + Dynamic A*) vs tourne naive.
-    2. Scenario de crise : coupure de l'arete ayant la plus forte centralite (Autoroute du Nord)
-       et recalcul instantane de la tournee.
+    Bloque tous les troncons appartenant a un axe majeur donne (ex: Autoroute du Nord)
+    pour simuler une fermeture realiste de corridor.
     """
-    print("[1/3] Chargement du graphe d'Abidjan et des scores de centralite...")
-    G = ox.load_graphml(INTERIM_GRAPH_PATH)
-    with open(CENTRALITY_PATH, "r", encoding="utf-8") as f:
-        centrality_data = json.load(f)
+    blocked = set()
+    for u, v, data in G.edges(data=True):
+        name = data.get("name", "")
+        if isinstance(name, list):
+            name = " ".join(name)
+        if road_keyword.lower() in str(name).lower():
+            blocked.add((int(u), int(v)))
+    return blocked
 
-    # Points de livraison realistes a Abidjan : Plateau (Pickup) -> Cocody, Marcory, Yopougon Est
+
+def run_abidjan_resilience_benchmark():
+    print("[1/3] Chargement du graphe d'Abidjan...")
+    G = ox.load_graphml(INTERIM_GRAPH_PATH)
+
+    # Tournee type Abidjan : Plateau (Pickup) -> Cocody, Marcory, Yopougon Est
     landmarks = [
         (5.3364, -4.0267),  # Plateau (Pickup)
         (5.3599, -4.0083),  # Cocody
@@ -26,44 +33,39 @@ def run_abidjan_resilience_benchmark():
     nodes = [int(ox.distance.nearest_nodes(G, lon, lat)) for lat, lon in landmarks]
     pickup, *dropoffs = nodes
 
-    # Multiplicateurs de vitesse predits par PulseSTGCN (chute progressive aux heures de pointe)
-    rush_hour_multipliers = {0: 0.85, 1: 0.65, 2: 0.55, 3: 0.70}
+    # Prediction ST-GCN : fluidite a t0 (0.95) puis forte congestion a +15/+30 min (0.45 / 0.35)
+    rush_hour_multipliers = {0: 0.95, 1: 0.45, 2: 0.35, 3: 0.60}
 
-    print("[2/3] Simulation de tournee multi-colis en heure de pointe (Scenario Nominal)...")
+    print("[2/3] Duel : GPS Statique Classique vs PulseGraph IA (Heure de pointe)...")
     nominal_res = optimize_multi_drop_delivery(
         G, depot_node=pickup, dropoff_nodes=dropoffs, speed_multipliers=rush_hour_multipliers
     )
 
-    # Extraction de l'arete la plus critique pour simuler une fermeture brutale
-    top_edge = next(iter(centrality_data["top_10_critical_arteries"]))
-    u_crit, v_crit = int(top_edge["u"]), int(top_edge["v"])
-    blocked = {(u_crit, v_crit), (v_crit, u_crit)}
-
-    print(f"[3/3] Simulation de coupure sur l'axe critique : {top_edge['road_name']}...")
+    # Simulation de fermeture complete du corridor 'Autoroute du Nord'
+    blocked_corridor = get_corridor_edges(G, "Autoroute du Nord")
+    print(f"[3/3] Simulation de coupure du corridor 'Autoroute du Nord' ({len(blocked_corridor)} troncons fermes)...")
     crisis_res = optimize_multi_drop_delivery(
         G,
         depot_node=pickup,
         dropoff_nodes=dropoffs,
         speed_multipliers=rush_hour_multipliers,
-        blocked_edges=blocked,
-    )
-
-    avg_risk = round(
-        sum(leg["risk_score"] for leg in nominal_res["legs"]) / max(len(nominal_res["legs"]), 1), 3
+        blocked_edges=blocked_corridor,
     )
 
     benchmark_report = {
-        "nominal_scenario": {
-            "ordered_stops": nominal_res["ordered_stops"],
-            "total_distance_km": nominal_res["total_distance_km"],
-            "total_duration_min": nominal_res["total_duration_min"],
-            "average_risk_score": avg_risk,
+        "duel_gps_vs_pulsegraph": {
+            "naive_gps_duration_min": nominal_res["naive_gps_duration_min"],
+            "pulsegraph_duration_min": nominal_res["total_duration_min"],
+            "time_saved_min": nominal_res["time_saved_min"],
+            "improvement_pct": nominal_res["improvement_pct"],
+            "naive_order": nominal_res["naive_stops"],
+            "pulsegraph_order": nominal_res["ordered_stops"],
         },
-        "crisis_scenario": {
-            "blocked_artery": top_edge["road_name"],
-            "rerouted_stops": crisis_res["ordered_stops"],
-            "rerouted_distance_km": crisis_res["total_distance_km"],
+        "crisis_rerouting": {
+            "blocked_corridor": "Autoroute du Nord",
+            "blocked_segments_count": len(blocked_corridor),
             "rerouted_duration_min": crisis_res["total_duration_min"],
+            "rerouted_distance_km": crisis_res["total_distance_km"],
         },
     }
 
@@ -71,11 +73,11 @@ def run_abidjan_resilience_benchmark():
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(benchmark_report, f, indent=2, ensure_ascii=False)
 
-    print("\n--- Benchmark Abidjan (3 Colis : Plateau -> Cocody, Marcory, Yopougon) ---")
-    print(f"Ordre optimal des arrets : {nominal_res['ordered_stops']}")
-    print(f"Duree totale PulseGraph  : {nominal_res['total_duration_min']} min ({nominal_res['total_distance_km']} km)")
-    print(f"Indice de risque moyen   : {avg_risk}")
-    print(f"Reroutage si coupure '{top_edge['road_name']}' : {crisis_res['total_duration_min']} min ({crisis_res['total_distance_km']} km)")
+    print("\n=== RESULTATS DU BENCHMARK ABIDJAN (3 COLIS) ===")
+    print(f"Temps GPS Statique Classique : {nominal_res['naive_gps_duration_min']} min")
+    print(f"Temps PulseGraph IA          : {nominal_res['total_duration_min']} min")
+    print(f"GAIN DE TEMPS REEL           : +{nominal_res['time_saved_min']} min economisees ({nominal_res['improvement_pct']}%)")
+    print(f"Reroutage coupure Autoroute  : {crisis_res['total_duration_min']} min ({crisis_res['total_distance_km']} km)")
     return benchmark_report
 
 
