@@ -13,7 +13,7 @@ def fetch_and_clean_abidjan_graph(
     os.makedirs(os.path.dirname(raw_path), exist_ok=True)
     os.makedirs(os.path.dirname(interim_path), exist_ok=True)
 
-    custom_filter = '["highway"~"motorway|trunk|primary|secondary"]'
+    custom_filter = '["highway"~"motorway|trunk|primary|secondary|tertiary"]'
     print(f"[1/3] Extraction OpenStreetMap pour : {place_name}...")
     G_raw = ox.graph_from_place(place_name, network_type="drive", custom_filter=custom_filter)
     ox.save_graphml(G_raw, filepath=raw_path)
