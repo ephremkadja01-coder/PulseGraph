@@ -1,3 +1,4 @@
+from pulsegraph.routing.spatial_index import nearest_node_fast
 import heapq
 import math
 import json
@@ -51,24 +52,12 @@ def snap_gps_to_directed_node(
     lat: float,
     lon: float,
     is_origin: bool = True,
-    max_snap_distance_m: float = 550.0,
+    max_snap_distance_m: float = 150.0,
 ) -> int:
-    best_node = int(min(
-        G.nodes,
-        key=lambda n: haversine_seconds(lat, lon, float(G.nodes[n]["y"]), float(G.nodes[n]["x"]), max_speed_kmh=36.0)
-    ))
-    dist_m = haversine_seconds(
-        lat, lon, float(G.nodes[best_node]["y"]), float(G.nodes[best_node]["x"]), max_speed_kmh=36.0
-    ) * 10.0
+    best_node, dist_m = nearest_node_fast(G, lat, lon)
     if dist_m > max_snap_distance_m:
-        raise ValueError(f"Point GPS hors réseau routier carrossable ({round(dist_m)} m d'une voie valide).")
-    if is_origin:
-        succs = list(G.successors(best_node))
-        return int(succs[0]) if succs else best_node
-    preds = list(G.predecessors(best_node))
-    return int(preds[0]) if preds else best_node
-
-
+        raise ValueError(f"Point GPS hors rue carrossable ({round(dist_m)} m de la voie la plus proche).")
+    return best_node
 def is_toll_edge(edge_data: dict) -> bool:
     name = edge_data.get("name", "")
     if isinstance(name, list):
@@ -223,7 +212,7 @@ def time_dependent_astar(
                 decision_scores[v] = tentative_dec
                 real_times[v] = curr_real_time + best_real
                 came_from[v] = u
-                h = haversine_seconds(float(G.nodes[v]["y"]), float(G.nodes[v]["x"]), target_lat, target_lon)
+                h = haversine_seconds(float(G.nodes[v]["y"]), float(G.nodes[v]["x"]), target_lat, target_lon, max_speed_kmh=55.0)
                 heapq.heappush(open_heap, (tentative_dec + h, tentative_dec, v))
 
     if target not in real_times:

@@ -1,3 +1,4 @@
+from pulsegraph.routing.spatial_index import nearest_node_fast
 import math
 import time
 import networkx as nx
@@ -31,7 +32,7 @@ def heading_aware_map_match(
         u, v, _ = ox.distance.nearest_edges(G, lon, lat)
         return int(u), int(v)
 
-    center_node = int(min(G.nodes, key=lambda n: haversine_seconds(lat, lon, float(G.nodes[n]["y"]), float(G.nodes[n]["x"]))))
+    center_node, _ = nearest_node_fast(G, lat, lon)
     candidate_nodes = {center_node}
     for nbr in list(G.predecessors(center_node)) + list(G.successors(center_node)):
         candidate_nodes.add(int(nbr))

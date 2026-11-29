@@ -9,8 +9,9 @@ from pydantic import BaseModel, Field
 import json
 from pulsegraph.config import INTERIM_GRAPH_PATH, PROJECT_ROOT, PROCESSED_DIR
 from pulsegraph.routing.dynamic_astar import snap_gps_to_directed_node, precompute_graph_intelligence
+from pulsegraph.routing.spatial_index import get_graph_kdtree
 from pulsegraph.routing.vrp_optimizer import optimize_multi_drop_delivery
-from pulsegraph.routing.context_engine import ABIDJAN_LANDMARKS, VEHICLE_PROFILES, WEATHER_PROFILES
+from pulsegraph.routing.context_engine import ABIDJAN_LANDMARKS, VEHICLE_PROFILES, WEATHER_PROFILES, predict_speed_multipliers_from_stgcn
 from pulsegraph.routing.realtime_tracker import (
     LIVE_TELEMETRY_STORE,
     get_live_telemetry_penalties,
@@ -29,6 +30,9 @@ app.add_middleware(
 
 print("Chargement et indexation du graphe routier d'Abidjan...")
 G_ABIDJAN = precompute_graph_intelligence(ox.load_graphml(INTERIM_GRAPH_PATH))
+get_graph_kdtree(G_ABIDJAN)
+predict_speed_multipliers_from_stgcn(18, "heavy_rain")
+predict_speed_multipliers_from_stgcn(19, "heavy_rain")
 print(f"Graphe pret : {G_ABIDJAN.number_of_nodes()} noeuds, {G_ABIDJAN.number_of_edges()} aretes.")
 
 HAZARDS_FILE = PROCESSED_DIR / "live_hazards.json"

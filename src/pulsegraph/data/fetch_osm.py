@@ -1,35 +1,37 @@
-import os
 import osmnx as ox
 import networkx as nx
+from pulsegraph.config import RAW_GRAPH_PATH, INTERIM_GRAPH_PATH
 
-ox.settings.use_cache = True
-ox.settings.log_console = False
 
-def fetch_and_clean_abidjan_graph(
-    place_name: str = "Abidjan, Côte d'Ivoire",
-    raw_path: str = "data/raw/abidjan_raw.graphml",
-    interim_path: str = "data/interim/abidjan_strongly_connected.graphml",
-) -> nx.MultiDiGraph:
-    os.makedirs(os.path.dirname(raw_path), exist_ok=True)
-    os.makedirs(os.path.dirname(interim_path), exist_ok=True)
+def fetch_and_clean_abidjan_graph() -> nx.MultiDiGraph:
+    """
+    Extrait le reseau routier carrossable complet d'Abidjan (axes majeurs +
+    voies secondaires, tertiaires et rues residentielles) depuis OpenStreetMap.
+    """
+    place_name = "Abidjan, Côte d'Ivoire"
+    custom_filter = (
+        '["highway"~"motorway|motorway_link|trunk|trunk_link|primary|primary_link|'
+        'secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street"]'
+    )
 
-    custom_filter = '["highway"~"motorway|trunk|primary|secondary|tertiary"]'
-    print(f"[1/3] Extraction OpenStreetMap pour : {place_name}...")
-    G_raw = ox.graph_from_place(place_name, network_type="drive", custom_filter=custom_filter)
-    ox.save_graphml(G_raw, filepath=raw_path)
-    print(f"      Graphe brut : {G_raw.number_of_nodes()} noeuds, {G_raw.number_of_edges()} aretes.")
+    print(f"Téléchargement du réseau routier complet d'{place_name} via OpenStreetMap...")
+    G = ox.graph_from_place(place_name, network_type="drive", custom_filter=custom_filter, simplify=True)
 
-    print("[2/3] Calcul des vitesses et temps de parcours de reference...")
-    G_speed = ox.add_edge_speeds(G_raw)
-    G_travel = ox.add_edge_travel_times(G_speed)
+    G = ox.add_edge_speeds(G)
+    G = ox.add_edge_travel_times(G)
 
-    print("[3/3] Extraction de la plus grande composante fortement connexe...")
-    largest_scc = max(nx.strongly_connected_components(G_travel), key=len)
-    G_clean = G_travel.subgraph(largest_scc).copy()
-    ox.save_graphml(G_clean, filepath=interim_path)
+    RAW_GRAPH_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ox.save_graphml(G, RAW_GRAPH_PATH)
 
-    print(f"      Graphe nettoye : {G_clean.number_of_nodes()} noeuds, {G_clean.number_of_edges()} aretes.")
+    # Extraction de la plus grande composante fortement connexe pour garantir qu'aucun noeud n'est un cul-de-sac isole
+    largest_scc = max(nx.strongly_connected_components(G), key=len)
+    G_clean = G.subgraph(largest_scc).copy()
+
+    INTERIM_GRAPH_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ox.save_graphml(G_clean, INTERIM_GRAPH_PATH)
+    print(f"Graphe complet sauvegardé : {G_clean.number_of_nodes()} noeuds, {G_clean.number_of_edges()} arêtes.")
     return G_clean
+
 
 if __name__ == "__main__":
     fetch_and_clean_abidjan_graph()
