@@ -4,7 +4,11 @@ import json
 import networkx as nx
 import osmnx as ox
 from pulsegraph.config import CENTRALITY_PATH
-from pulsegraph.routing.context_engine import ABIDJAN_TOLL_BRIDGES
+from pulsegraph.routing.context_engine import (
+    ABIDJAN_TOLL_BRIDGES,
+    VEHICLE_PROFILES,
+    compute_gbaka_friction_factor,
+)
 from pulsegraph.routing.road_condition import get_edge_road_penalty
 
 
@@ -13,6 +17,33 @@ def load_centrality_scores() -> dict[str, float]:
         with open(CENTRALITY_PATH, "r", encoding="utf-8") as f:
             return json.load(f).get("full_scores", {})
     return {}
+
+
+def precompute_graph_intelligence(G: nx.MultiDiGraph) -> nx.MultiDiGraph:
+    """
+    Pre-calcule en memoire sur chaque arete d'Abidjan :
+    - norm_bc : centralite d'intermediarite normalisee [0..1]
+    - gbaka_friction : exposition aux arrets anarchiques gbaka/woro-woro [0..1]
+    - is_shortcut_road : voie secondaire/tertiaire de degagement interne
+    """
+    if G.graph.get("pg_indexed"):
+        return G
+
+    centrality_scores = load_centrality_scores()
+    max_bc = max(centrality_scores.values()) if centrality_scores else 1.0
+
+    for u, v, _, data in G.edges(keys=True, data=True):
+        mid_lat = 0.5 * (float(G.nodes[u]["y"]) + float(G.nodes[v]["y"]))
+        mid_lon = 0.5 * (float(G.nodes[u]["x"]) + float(G.nodes[v]["x"]))
+        bc_raw = centrality_scores.get(f"{u}->{v}", 0.0)
+        hw = str(data.get("highway", "")).lower()
+
+        data["norm_bc"] = (bc_raw / max_bc) if max_bc > 0 else 0.0
+        data["gbaka_friction"] = compute_gbaka_friction_factor(mid_lat, mid_lon)
+        data["is_shortcut_road"] = ("tertiary" in hw) or ("unclassified" in hw)
+
+    G.graph["pg_indexed"] = True
+    return G
 
 
 def snap_gps_to_directed_node(G: nx.MultiDiGraph, lat: float, lon: float, is_origin: bool = True) -> int:
@@ -48,8 +79,6 @@ def compute_spatiotemporal_edge_cost(
     edge_data: dict,
     arrival_offset_sec: float,
     speed_multipliers: dict[int, float] | None,
-    centrality_scores: dict[str, float],
-    max_centrality: float,
     risk_aversion: float = 0.25,
     weather: str = "clear",
     vehicle_type: str = "car",
@@ -59,8 +88,9 @@ def compute_spatiotemporal_edge_cost(
     road_penalty, is_rough = get_edge_road_penalty(edge_data, weather=weather, vehicle_type=vehicle_type)
     effective_base_tt = base_tt * road_penalty * hazard_multiplier
 
-    edge_key = f"{u}->{v}"
-    norm_bc = (centrality_scores.get(edge_key, 0.0) / max_centrality) if max_centrality > 0 else 0.0
+    norm_bc = float(edge_data.get("norm_bc", 0.0))
+    gbaka_f = float(edge_data.get("gbaka_friction", 0.0))
+    lane_bonus = VEHICLE_PROFILES.get(vehicle_type, VEHICLE_PROFILES["car"]).get("lane_splitting_bonus", 1.0)
 
     junction_degree = G.in_degree(v) + G.out_degree(v)
     base_junction_delay = max(0, junction_degree - 2) * 3.5
@@ -75,11 +105,18 @@ def compute_spatiotemporal_edge_cost(
     temporal_factor = speed_multipliers.get(slot, 1.0)
 
     congestion_drop = max(0.0, 1.0 - temporal_factor)
-    spatial_penalty = 1.0 + 1.8 * norm_bc
-    effective_factor = max(1.0 - (congestion_drop * spatial_penalty), 0.15)
+    # Sensibilite combinee : goulots topologiques (ponts) + hubs gbaka/woro-woro
+    spatial_penalty = 1.0 + (1.8 * norm_bc) + (1.4 * gbaka_f)
+    raw_factor = max(1.0 - (congestion_drop * spatial_penalty), 0.15)
 
-    real_sec = (effective_base_tt / effective_factor) + (base_junction_delay / max(temporal_factor, 0.35))
-    decision_sec = real_sec * (1.0 + risk_aversion * norm_bc)
+    # Avantage moto dans les bouchons : la moto se faufile quand le trafic ralentit
+    if congestion_drop > 0.10 and lane_bonus > 1.0:
+        effective_factor = min(1.0, raw_factor * (1.0 + (lane_bonus - 1.0) * congestion_drop * 1.5))
+    else:
+        effective_factor = raw_factor
+
+    real_sec = (effective_base_tt / effective_factor) + (base_junction_delay / max(effective_factor, 0.35))
+    decision_sec = real_sec * (1.0 + risk_aversion * (norm_bc + 0.5 * gbaka_f))
     return decision_sec, real_sec, is_rough
 
 
@@ -97,10 +134,9 @@ def time_dependent_astar(
     vehicle_type: str = "car",
     hazard_penalties: dict[tuple[int, int], float] | None = None,
 ) -> dict:
+    precompute_graph_intelligence(G)
     blocked_edges = blocked_edges or set()
     hazard_penalties = hazard_penalties or {}
-    centrality_scores = centrality_scores if centrality_scores is not None else load_centrality_scores()
-    max_bc = max(centrality_scores.values()) if centrality_scores else 1.0
 
     target_lat = float(G.nodes[target]["y"])
     target_lon = float(G.nodes[target]["x"])
@@ -136,7 +172,7 @@ def time_dependent_astar(
                     continue
                 dec_tt, real_tt, is_rough = compute_spatiotemporal_edge_cost(
                     G, u, v, edge_data, curr_real_time, speed_multipliers,
-                    centrality_scores, max_bc, risk_aversion, weather, vehicle_type, hz_mult
+                    risk_aversion, weather, vehicle_type, hz_mult
                 )
                 if avoid_bad_roads and is_rough:
                     continue
@@ -158,7 +194,7 @@ def time_dependent_astar(
     if target not in real_times:
         return {
             "found": False, "path": [], "duration_sec": float("inf"), "duration_min": float("inf"),
-            "distance_km": 0.0, "rough_road_km": 0.0, "risk_score": 1.0,
+            "distance_km": 0.0, "rough_road_km": 0.0, "shortcut_segments": 0, "risk_score": 1.0,
         }
 
     path = [target]
@@ -168,15 +204,18 @@ def time_dependent_astar(
 
     total_dist = 0.0
     rough_dist = 0.0
+    shortcut_count = 0
     edge_risks = []
     for u, v in zip(path[:-1], path[1:]):
         edge_data = min(G[u][v].values(), key=lambda d: float(d.get("travel_time", 10.0)))
         seg_len = float(edge_data.get("length", 0.0))
         total_dist += seg_len
+        if edge_data.get("is_shortcut_road"):
+            shortcut_count += 1
         _, is_rough = get_edge_road_penalty(edge_data, weather=weather, vehicle_type=vehicle_type)
         if is_rough:
             rough_dist += seg_len
-        edge_risks.append(centrality_scores.get(f"{u}->{v}", 0.0) / max_bc)
+        edge_risks.append(float(edge_data.get("norm_bc", 0.0)))
 
     avg_risk = round(min(sum(edge_risks) / max(len(edge_risks), 1), 1.0), 3)
     final_sec = real_times[target]
@@ -188,6 +227,7 @@ def time_dependent_astar(
         "duration_min": round(final_sec / 60.0, 1),
         "distance_km": round(total_dist / 1000.0, 2),
         "rough_road_km": round(rough_dist / 1000.0, 2),
+        "shortcut_segments": shortcut_count,
         "risk_score": avg_risk,
     }
 
@@ -201,11 +241,10 @@ def evaluate_fixed_path_under_real_traffic(
     vehicle_type: str = "car",
     hazard_penalties: dict[tuple[int, int], float] | None = None,
 ) -> float:
+    precompute_graph_intelligence(G)
     if len(path) < 2:
         return float("inf")
     hazard_penalties = hazard_penalties or {}
-    centrality_scores = centrality_scores if centrality_scores is not None else load_centrality_scores()
-    max_bc = max(centrality_scores.values()) if centrality_scores else 1.0
 
     elapsed_sec = 0.0
     for u, v in zip(path[:-1], path[1:]):
@@ -215,8 +254,7 @@ def evaluate_fixed_path_under_real_traffic(
         hz_mult = hazard_penalties.get((int(u), int(v)), 1.0)
         _, real_tt, _ = compute_spatiotemporal_edge_cost(
             G, u, v, edge_data, elapsed_sec, real_speed_multipliers,
-            centrality_scores, max_bc, risk_aversion=0.0, weather=weather,
-            vehicle_type=vehicle_type, hazard_multiplier=hz_mult
+            risk_aversion=0.0, weather=weather, vehicle_type=vehicle_type, hazard_multiplier=hz_mult
         )
         elapsed_sec += real_tt
     return round(elapsed_sec / 60.0, 1)
