@@ -253,6 +253,42 @@ async def speak_instruction(req: VoiceRequest):
         )
     return {"provider": res["provider"], "text": res["fallback_text"]}
 
+
+class DriverTickRequest(BaseModel):
+    current_lat: float
+    current_lon: float
+    dest_lat: float
+    dest_lon: float
+    observed_speed_kmh: float = Field(35.0, ge=0.0, le=140.0)
+    heading_deg: float | None = Field(None, ge=0.0, le=360.0)
+    active_route_nodes: list[int] = Field(default_factory=list)
+    departure_hour: int = Field(17, ge=0, le=23)
+    weather: str = "clear"
+    vehicle_type: str = "car"
+    avoid_tolls: bool = False
+    avoid_bad_roads: bool = False
+
+
+@app.post("/api/drive/tick")
+def driver_realtime_tick(req: DriverTickRequest):
+    dest_node = snap_gps_to_directed_node(G_ABIDJAN, req.dest_lat, req.dest_lon, is_origin=False)
+    step_res = step_realtime_navigation(
+        G=G_ABIDJAN,
+        current_lat=req.current_lat,
+        current_lon=req.current_lon,
+        observed_speed_kmh=req.observed_speed_kmh,
+        current_route_nodes=req.active_route_nodes,
+        target_node=dest_node,
+        heading_deg=req.heading_deg,
+        departure_hour=req.departure_hour,
+        weather=req.weather,
+        vehicle_type=req.vehicle_type,
+        avoid_tolls=req.avoid_tolls,
+        avoid_bad_roads=req.avoid_bad_roads,
+    )
+    step_res["route_coords"] = _nodes_to_latlon(step_res.get("active_path", []))
+    return step_res
+
 PWA_DIR = PROJECT_ROOT / "app" / "pwa"
 if PWA_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(PWA_DIR)), name="static")

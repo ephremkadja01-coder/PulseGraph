@@ -62,6 +62,17 @@ def is_toll_edge(edge_data: dict) -> bool:
     return any(keyword in name_low for keyword in ABIDJAN_TOLL_BRIDGES)
 
 
+
+def compute_abidjan_tidal_multiplier(
+    u_lat: float, u_lon: float, v_lat: float, v_lon: float, departure_hour: int = 17
+) -> float:
+    dlat = v_lat - u_lat
+    if 6 <= departure_hour <= 9 and dlat < -0.0005:
+        return 1.22  # Flux pendulaire matin vers Plateau / Zone 4 / Port
+    if 16 <= departure_hour <= 20 and dlat > 0.0005:
+        return 1.25  # Flux retour soir vers Cocody / Yopougon / Abobo
+    return 1.0
+
 def haversine_seconds(lat1: float, lon1: float, lat2: float, lon2: float, max_speed_kmh: float = 90.0) -> float:
     r = 6371000.0
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
@@ -83,10 +94,16 @@ def compute_spatiotemporal_edge_cost(
     weather: str = "clear",
     vehicle_type: str = "car",
     hazard_multiplier: float = 1.0,
+    departure_hour: int = 17,
 ) -> tuple[float, float, bool]:
     base_tt = float(edge_data.get("travel_time", 10.0))
     road_penalty, is_rough = get_edge_road_penalty(edge_data, weather=weather, vehicle_type=vehicle_type)
-    effective_base_tt = base_tt * road_penalty * hazard_multiplier
+    tide_mult = 1.0 if speed_multipliers is None else compute_abidjan_tidal_multiplier(
+        float(G.nodes[u]["y"]), float(G.nodes[u]["x"]),
+        float(G.nodes[v]["y"]), float(G.nodes[v]["x"]),
+        departure_hour=departure_hour,
+    )
+    effective_base_tt = base_tt * road_penalty * hazard_multiplier * tide_mult
 
     norm_bc = float(edge_data.get("norm_bc", 0.0))
     gbaka_f = float(edge_data.get("gbaka_friction", 0.0))
@@ -133,6 +150,7 @@ def time_dependent_astar(
     weather: str = "clear",
     vehicle_type: str = "car",
     hazard_penalties: dict[tuple[int, int], float] | None = None,
+    departure_hour: int = 17,
 ) -> dict:
     precompute_graph_intelligence(G)
     blocked_edges = blocked_edges or set()
@@ -172,7 +190,7 @@ def time_dependent_astar(
                     continue
                 dec_tt, real_tt, is_rough = compute_spatiotemporal_edge_cost(
                     G, u, v, edge_data, curr_real_time, speed_multipliers,
-                    risk_aversion, weather, vehicle_type, hz_mult
+                    risk_aversion, weather, vehicle_type, hz_mult, departure_hour
                 )
                 if avoid_bad_roads and is_rough:
                     continue
