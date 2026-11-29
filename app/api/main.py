@@ -10,6 +10,12 @@ import json
 from pulsegraph.config import INTERIM_GRAPH_PATH, PROJECT_ROOT, PROCESSED_DIR
 from pulsegraph.routing.dynamic_astar import snap_gps_to_directed_node, precompute_graph_intelligence
 from pulsegraph.routing.spatial_index import get_graph_kdtree
+from pulsegraph.routing.abidjan_places import search_abidjan_places
+from pulsegraph.data.live_traffic_fusion import (
+    fetch_live_abidjan_weather,
+    sync_external_tomtom_flow,
+    inject_abidjan_rush_simulation,
+)
 from pulsegraph.routing.vrp_optimizer import optimize_multi_drop_delivery
 from pulsegraph.routing.context_engine import ABIDJAN_LANDMARKS, VEHICLE_PROFILES, WEATHER_PROFILES, predict_speed_multipliers_from_stgcn
 from pulsegraph.routing.realtime_tracker import (
@@ -295,6 +301,28 @@ def driver_realtime_tick(req: DriverTickRequest):
     )
     step_res["route_coords"] = _nodes_to_latlon(step_res.get("active_path", []))
     return step_res
+
+
+@app.get("/api/places/search")
+def search_places(q: str = "", limit: int = 8):
+    return {"results": search_abidjan_places(q, limit=limit)}
+
+
+@app.get("/api/weather/live")
+async def get_abidjan_weather_live():
+    return await fetch_live_abidjan_weather()
+
+
+@app.post("/api/telemetry/sync-external")
+async def sync_external_traffic():
+    count = await sync_external_tomtom_flow(G_ABIDJAN)
+    return {"status": "ok", "probes_injected": count}
+
+
+@app.post("/api/telemetry/simulate-rush")
+def simulate_abidjan_rush(intensity: str = "heavy"):
+    count = inject_abidjan_rush_simulation(G_ABIDJAN, intensity=intensity)
+    return {"status": "simulated", "corridors_congested": count, "intensity": intensity}
 
 PWA_DIR = PROJECT_ROOT / "app" / "pwa"
 if PWA_DIR.exists():
