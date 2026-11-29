@@ -1,3 +1,4 @@
+from pulsegraph.voice.phonetics import normalize_abidjan_voice_text
 import os
 import hashlib
 import httpx
@@ -19,7 +20,7 @@ async def synthesize_navigation_voice(
     Synthetise une instruction de navigation routiere via Aethex Kora Speak TTS
     (avec fallback propre vers la synthese locale si aucune cle API n'est configuree).
     """
-    clean_text = text.strip()
+    clean_text = normalize_abidjan_voice_text(text)
     if not clean_text:
         return {"provider": "none", "audio_bytes": None, "fallback_text": ""}
 

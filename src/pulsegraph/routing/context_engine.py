@@ -1,3 +1,4 @@
+import functools
 import json
 import math
 import numpy as np
@@ -85,6 +86,7 @@ def compute_gbaka_friction_factor(lat: float, lon: float) -> float:
     return round(max_f, 3)
 
 
+@functools.lru_cache(maxsize=64)
 def predict_speed_multipliers_from_stgcn(
     departure_hour: int = 17,
     weather: str = "clear",

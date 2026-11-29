@@ -6,7 +6,8 @@ from fastapi.responses import FileResponse, Response
 from pulsegraph.voice.kora_tts import synthesize_navigation_voice
 from pydantic import BaseModel, Field
 
-from pulsegraph.config import INTERIM_GRAPH_PATH, PROJECT_ROOT
+import json
+from pulsegraph.config import INTERIM_GRAPH_PATH, PROJECT_ROOT, PROCESSED_DIR
 from pulsegraph.routing.dynamic_astar import snap_gps_to_directed_node, precompute_graph_intelligence
 from pulsegraph.routing.vrp_optimizer import optimize_multi_drop_delivery
 from pulsegraph.routing.context_engine import ABIDJAN_LANDMARKS, VEHICLE_PROFILES, WEATHER_PROFILES
@@ -30,7 +31,21 @@ print("Chargement et indexation du graphe routier d'Abidjan...")
 G_ABIDJAN = precompute_graph_intelligence(ox.load_graphml(INTERIM_GRAPH_PATH))
 print(f"Graphe pret : {G_ABIDJAN.number_of_nodes()} noeuds, {G_ABIDJAN.number_of_edges()} aretes.")
 
-LIVE_HAZARDS: list[dict] = []
+HAZARDS_FILE = PROCESSED_DIR / "live_hazards.json"
+
+def _load_hazards() -> list[dict]:
+    if HAZARDS_FILE.exists():
+        try:
+            return json.loads(HAZARDS_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+    return []
+
+def _save_hazards() -> None:
+    HAZARDS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    HAZARDS_FILE.write_text(json.dumps(LIVE_HAZARDS, ensure_ascii=False, indent=2), encoding="utf-8")
+
+LIVE_HAZARDS: list[dict] = _load_hazards()
 
 
 class Waypoint(BaseModel):
@@ -147,12 +162,14 @@ def report_hazard(report: HazardReport):
         "description": report.description,
     }
     LIVE_HAZARDS.append(entry)
+    _save_hazards()
     return {"status": "recorded", "hazard": entry, "total_hazards": len(LIVE_HAZARDS)}
 
 
 @app.delete("/api/hazards")
 def clear_hazards():
     LIVE_HAZARDS.clear()
+    _save_hazards()
     LIVE_TELEMETRY_STORE.clear()
     return {"status": "cleared"}
 
