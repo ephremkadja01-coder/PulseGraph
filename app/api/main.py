@@ -2,7 +2,8 @@ import osmnx as ox
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+from pulsegraph.voice.kora_tts import synthesize_navigation_voice
 from pydantic import BaseModel, Field
 
 from pulsegraph.config import INTERIM_GRAPH_PATH, PROJECT_ROOT
@@ -217,6 +218,23 @@ def navigation_step(req: NavigationStepRequest):
     step_res["route_coords"] = _nodes_to_latlon(step_res.get("active_path", []))
     return step_res
 
+
+
+class VoiceRequest(BaseModel):
+    text: str
+    voice_id: str = "kora-fr-west-africa"
+
+
+@app.post("/api/voice/speak")
+async def speak_instruction(req: VoiceRequest):
+    res = await synthesize_navigation_voice(text=req.text, voice_id=req.voice_id)
+    if res["audio_bytes"]:
+        return Response(
+            content=res["audio_bytes"],
+            media_type=res["content_type"],
+            headers={"X-Voice-Provider": res["provider"]},
+        )
+    return {"provider": res["provider"], "text": res["fallback_text"]}
 
 PWA_DIR = PROJECT_ROOT / "app" / "pwa"
 if PWA_DIR.exists():
