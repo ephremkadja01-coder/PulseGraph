@@ -11,10 +11,6 @@ from pulsegraph.routing.context_engine import (
 
 
 def compute_toll_cost_fcfa(G: nx.MultiDiGraph, path: list[int], vehicle_type: str = "car") -> tuple[int, list[str]]:
-    """
-    Detecte les ponts a peage empruntes sur un chemin et calcule le tarif FCFA
-    (Classe 1 voiture/van : HKB = 1000F, 4e Pont = 500F ; Moto = exoneree).
-    """
     if vehicle_type == "moto" or len(path) < 2:
         return 0, []
 
@@ -69,9 +65,14 @@ def _simulate_sequence(
     risk_aversion: float = 0.25,
     service_time_min: float = 0.0,
     avoid_tolls: bool = False,
+    avoid_bad_roads: bool = False,
+    weather: str = "clear",
+    vehicle_type: str = "car",
+    hazard_penalties: dict[tuple[int, int], float] | None = None,
 ) -> dict:
     elapsed_sec = 0.0
     total_dist_km = 0.0
+    total_rough_km = 0.0
     legs = []
     full_path = [next(iter(order))]
 
@@ -89,6 +90,10 @@ def _simulate_sequence(
             blocked_edges=blocked_edges,
             risk_aversion=risk_aversion,
             avoid_tolls=avoid_tolls,
+            avoid_bad_roads=avoid_bad_roads,
+            weather=weather,
+            vehicle_type=vehicle_type,
+            hazard_penalties=hazard_penalties,
         )
         if not leg["found"]:
             continue
@@ -97,12 +102,14 @@ def _simulate_sequence(
             elapsed_sec += service_time_min * 60.0
 
         total_dist_km += leg["distance_km"]
+        total_rough_km += leg.get("rough_road_km", 0.0)
         full_path.extend(leg["path"][1:])
         legs.append({
             "from_node": u,
             "to_node": v,
             "duration_min": leg["duration_min"],
             "distance_km": leg["distance_km"],
+            "rough_road_km": leg.get("rough_road_km", 0.0),
             "risk_score": leg["risk_score"],
             "path": leg["path"],
         })
@@ -115,6 +122,7 @@ def _simulate_sequence(
         "total_duration_min": duration_min,
         "eta_window_min": list((round(max(1.0, duration_min - margin * 0.4), 1), round(duration_min + margin, 1))),
         "total_distance_km": round(total_dist_km, 2),
+        "rough_road_km": round(total_rough_km, 2),
         "avg_risk_score": avg_risk,
         "full_path": full_path,
         "legs": legs,
@@ -132,6 +140,8 @@ def optimize_multi_drop_delivery(
     vehicle_type: str = "car",
     service_time_min: float = 0.0,
     avoid_tolls: bool = False,
+    avoid_bad_roads: bool = False,
+    hazard_penalties: dict[tuple[int, int], float] | None = None,
 ) -> dict:
     if speed_multipliers is None:
         speed_multipliers = predict_speed_multipliers_from_stgcn(departure_hour=departure_hour, weather=weather)
@@ -139,7 +149,11 @@ def optimize_multi_drop_delivery(
     reachable = [
         t
         for t in dropoff_nodes
-        if time_dependent_astar(G, depot_node, t, blocked_edges=blocked_edges, avoid_tolls=avoid_tolls)["found"]
+        if time_dependent_astar(
+            G, depot_node, t, blocked_edges=blocked_edges, avoid_tolls=avoid_tolls,
+            avoid_bad_roads=avoid_bad_roads, weather=weather, vehicle_type=vehicle_type,
+            hazard_penalties=hazard_penalties
+        )["found"]
     ]
     unreachable = [t for t in dropoff_nodes if t not in reachable]
 
@@ -147,12 +161,12 @@ def optimize_multi_drop_delivery(
         return {
             "mode": "empty", "ordered_stops": [depot_node], "unreachable_stops": unreachable,
             "total_duration_min": 0.0, "naive_gps_duration_min": 0.0, "time_saved_min": 0.0,
-            "improvement_pct": 0.0, "total_distance_km": 0.0, "full_path": [depot_node], "legs": [],
+            "improvement_pct": 0.0, "total_distance_km": 0.0, "rough_road_km": 0.0,
+            "full_path": [depot_node], "legs": [],
             "fuel_metrics": estimate_fuel_and_cost(0.0, 0.0, vehicle_type), "fuel_saved_fcfa": 0,
             "toll_cost_fcfa": 0, "tolls_crossed": [],
         }
 
-    # 1. GPS Classique Statique
     naive_sequence = [depot_node] + reachable
     naive_real_min = 0.0
     naive_dist_km = 0.0
@@ -164,27 +178,34 @@ def optimize_multi_drop_delivery(
             naive_dist_km += static_leg["distance_km"]
             slot_shift = int((naive_real_min * 60.0) // 900)
             shifted_mult = {max(0, k - slot_shift): val for k, val in speed_multipliers.items()}
-            naive_real_min += evaluate_fixed_path_under_real_traffic(G, static_leg["path"], shifted_mult)
+            naive_real_min += evaluate_fixed_path_under_real_traffic(
+                G, static_leg["path"], shifted_mult, weather=weather,
+                vehicle_type=vehicle_type, hazard_penalties=hazard_penalties
+            )
             if idx < len(naive_sequence) - 2 and service_time_min > 0:
                 naive_real_min += service_time_min
     naive_real_min = round(naive_real_min, 1)
 
-    # 2. Ordonnancement VRP Spatio-Temporel
     all_points = [depot_node] + reachable
     cache = {
         (u, v): time_dependent_astar(
-            G, u, v, speed_multipliers=speed_multipliers, blocked_edges=blocked_edges, risk_aversion=0.25, avoid_tolls=avoid_tolls
+            G, u, v, speed_multipliers=speed_multipliers, blocked_edges=blocked_edges,
+            risk_aversion=0.25, avoid_tolls=avoid_tolls, avoid_bad_roads=avoid_bad_roads,
+            weather=weather, vehicle_type=vehicle_type, hazard_penalties=hazard_penalties
         )
         for u in all_points for v in all_points if u != v
     }
     best_order = _solve_tsp_order(depot_node, reachable, cache)
 
-    # 3. Calcul des deux profils IA
     sim_optimal = _simulate_sequence(
-        G, best_order, speed_multipliers, blocked_edges, risk_aversion=0.25, service_time_min=service_time_min, avoid_tolls=avoid_tolls
+        G, best_order, speed_multipliers, blocked_edges, risk_aversion=0.25,
+        service_time_min=service_time_min, avoid_tolls=avoid_tolls, avoid_bad_roads=avoid_bad_roads,
+        weather=weather, vehicle_type=vehicle_type, hazard_penalties=hazard_penalties
     )
     sim_safe = _simulate_sequence(
-        G, best_order, speed_multipliers, blocked_edges, risk_aversion=0.75, service_time_min=service_time_min, avoid_tolls=avoid_tolls
+        G, best_order, speed_multipliers, blocked_edges, risk_aversion=0.75,
+        service_time_min=service_time_min, avoid_tolls=avoid_tolls, avoid_bad_roads=True,
+        weather=weather, vehicle_type=vehicle_type, hazard_penalties=hazard_penalties
     )
 
     pulse_min = sim_optimal["total_duration_min"]
@@ -196,11 +217,12 @@ def optimize_multi_drop_delivery(
     fuel_saved_fcfa = max(0, naive_fuel["fuel_cost_fcfa"] - pg_fuel["fuel_cost_fcfa"])
     toll_cost_fcfa, tolls_crossed = compute_toll_cost_fcfa(G, sim_optimal["full_path"], vehicle_type)
 
-    # 4. Conseiller horaire (+1h)
     later_hour = (departure_hour + 1) % 24
     later_mult = predict_speed_multipliers_from_stgcn(departure_hour=later_hour, weather=weather)
     sim_later = _simulate_sequence(
-        G, best_order, later_mult, blocked_edges, risk_aversion=0.25, service_time_min=service_time_min, avoid_tolls=avoid_tolls
+        G, best_order, later_mult, blocked_edges, risk_aversion=0.25,
+        service_time_min=service_time_min, avoid_tolls=avoid_tolls, avoid_bad_roads=avoid_bad_roads,
+        weather=weather, vehicle_type=vehicle_type, hazard_penalties=hazard_penalties
     )
     later_diff = round(pulse_min - sim_later["total_duration_min"], 1)
 
@@ -221,11 +243,13 @@ def optimize_multi_drop_delivery(
         "time_saved_min": saved,
         "improvement_pct": pct,
         "total_distance_km": sim_optimal["total_distance_km"],
+        "rough_road_km": sim_optimal["rough_road_km"],
         "avg_risk_score": sim_optimal["avg_risk_score"],
         "full_path": sim_optimal["full_path"],
         "safe_bypass_option": {
             "duration_min": sim_safe["total_duration_min"],
             "distance_km": sim_safe["total_distance_km"],
+            "rough_road_km": sim_safe["rough_road_km"],
             "risk_score": sim_safe["avg_risk_score"],
             "full_path": sim_safe["full_path"],
         },

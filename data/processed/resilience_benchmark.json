@@ -1,0 +1,15 @@
+{
+  "rain_rush_hour_duel": {
+    "naive_gps_duration_min": 226.0,
+    "pulsegraph_duration_min": 202.9,
+    "time_saved_min": 23.1,
+    "improvement_pct": 10.2,
+    "fuel_cost_fcfa": 1129,
+    "fuel_saved_fcfa": 76
+  },
+  "bridge_outage_rerouting": {
+    "blocked_bridge": "4e Pont (Pont Alassane Ouattara)",
+    "rerouted_duration_min": 217.2,
+    "rerouted_distance_km": 30.55
+  }
+}
