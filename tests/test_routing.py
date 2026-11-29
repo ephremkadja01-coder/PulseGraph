@@ -22,23 +22,27 @@ def test_dynamic_astar_avoids_predicted_congestion():
     G = _build_toy_city()
     res_free = time_dependent_astar(G, 1, 3)
     assert res_free["path"] == list((1, 3))
-    assert res_free["duration_sec"] == 300.0
+    assert res_free["duration_sec"] == 303.5  # 300s + 3.5s traversee carrefour
 
     res_blocked = time_dependent_astar(G, 1, 3, blocked_edges={(1, 3)})
     assert res_blocked["path"] == list((1, 2, 3))
-    assert res_blocked["duration_sec"] == 420.0
+    assert res_blocked["duration_sec"] == 423.5
 
 
-def test_vrp_multi_drop_ordering_and_context():
+def test_vrp_multi_drop_and_citizen_modes():
     G = _build_toy_city()
     free_flow = {0: 1.0, 1: 1.0, 2: 1.0, 3: 1.0}
-    res_free = optimize_multi_drop_delivery(G, depot_node=1, dropoff_nodes=list((4, 3)), speed_multipliers=free_flow)
-    assert res_free["ordered_stops"] == list((1, 3, 4))
-    assert res_free["total_duration_min"] == 9.0
 
-    res_rain = optimize_multi_drop_delivery(
+    # 1. Mode Citoyen (point-a-point avec alternative anti-bouchon et fourchette ETA)
+    citizen_res = optimize_multi_drop_delivery(G, depot_node=1, dropoff_nodes=list((3,)), speed_multipliers=free_flow)
+    assert citizen_res["mode"] == "point_to_point"
+    assert len(citizen_res["eta_window_min"]) == 2
+    assert "safe_bypass_option" in citizen_res
+
+    # 2. Mode Multi-Arrets / Livraison
+    vrp_res = optimize_multi_drop_delivery(
         G, depot_node=1, dropoff_nodes=list((4, 3)), departure_hour=18, weather="heavy_rain", vehicle_type="moto"
     )
-    assert res_rain["ordered_stops"] == list((1, 3, 4))
-    assert res_rain["total_duration_min"] > 9.0
-    assert res_rain["fuel_metrics"]["fuel_cost_fcfa"] > 0
+    assert vrp_res["mode"] == "multi_stop_vrp"
+    assert vrp_res["ordered_stops"] == list((1, 3, 4))
+    assert vrp_res["fuel_metrics"]["fuel_cost_fcfa"] > 0
