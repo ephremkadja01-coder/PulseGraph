@@ -4,6 +4,7 @@ import json
 import networkx as nx
 import osmnx as ox
 from pulsegraph.config import CENTRALITY_PATH
+from pulsegraph.routing.context_engine import ABIDJAN_TOLL_BRIDGES
 
 
 def load_centrality_scores() -> dict[str, float]:
@@ -16,13 +17,21 @@ def load_centrality_scores() -> dict[str, float]:
 def snap_gps_to_directed_node(G: nx.MultiDiGraph, lat: float, lon: float, is_origin: bool = True) -> int:
     """
     Accroche intelligemment une coordonnee GPS au bon sens de circulation
-    via l'arete orientee la plus proche (evite les faux demi-tours sur terre-plein).
+    via l'arete orientee la plus proche.
     """
     try:
         u, v, _ = ox.distance.nearest_edges(G, lon, lat)
         return int(v) if is_origin else int(u)
     except Exception:
         return int(ox.distance.nearest_nodes(G, lon, lat))
+
+
+def is_toll_edge(edge_data: dict) -> bool:
+    name = edge_data.get("name", "")
+    if isinstance(name, list):
+        name = " ".join(name)
+    name_low = str(name).lower()
+    return any(keyword in name_low for keyword in ABIDJAN_TOLL_BRIDGES)
 
 
 def haversine_seconds(lat1: float, lon1: float, lat2: float, lon2: float, max_speed_kmh: float = 90.0) -> float:
@@ -79,6 +88,7 @@ def time_dependent_astar(
     blocked_edges: set[tuple[int, int]] | None = None,
     centrality_scores: dict[str, float] | None = None,
     risk_aversion: float = 0.25,
+    avoid_tolls: bool = False,
 ) -> dict:
     blocked_edges = blocked_edges or set()
     centrality_scores = centrality_scores if centrality_scores is not None else load_centrality_scores()
@@ -110,12 +120,17 @@ def time_dependent_astar(
             best_dec = float("inf")
             best_real = float("inf")
             for _, edge_data in G[u][v].items():
+                if avoid_tolls and is_toll_edge(edge_data):
+                    continue
                 dec_tt, real_tt = compute_spatiotemporal_edge_cost(
                     G, u, v, edge_data, curr_real_time, speed_multipliers, centrality_scores, max_bc, risk_aversion
                 )
                 if dec_tt < best_dec:
                     best_dec = dec_tt
                     best_real = real_tt
+
+            if best_dec == float("inf"):
+                continue
 
             tentative_dec = curr_decision + best_dec
             if tentative_dec < decision_scores.get(v, float("inf")):
