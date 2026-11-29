@@ -176,10 +176,13 @@ def clear_hazards():
 
 @app.post("/api/route")
 def compute_route(req: RouteRequest):
-    origin_node = snap_gps_to_directed_node(G_ABIDJAN, req.origin.lat, req.origin.lon, is_origin=True)
-    dest_nodes = [
-        snap_gps_to_directed_node(G_ABIDJAN, d.lat, d.lon, is_origin=False) for d in req.destinations
-    ]
+    try:
+        origin_node = snap_gps_to_directed_node(G_ABIDJAN, req.origin.lat, req.origin.lon, is_origin=True)
+        dest_nodes = [
+            snap_gps_to_directed_node(G_ABIDJAN, d.lat, d.lon, is_origin=False) for d in req.destinations
+        ]
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
     if not dest_nodes:
         raise HTTPException(status_code=400, detail="Aucune destination valide.")

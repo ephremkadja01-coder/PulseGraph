@@ -9,7 +9,7 @@ from pulsegraph.routing.context_engine import (
     VEHICLE_PROFILES,
     compute_gbaka_friction_factor,
 )
-from pulsegraph.routing.road_condition import get_edge_road_penalty
+from pulsegraph.routing.road_condition import get_edge_road_penalty, is_edge_physically_passable
 
 
 def load_centrality_scores() -> dict[str, float]:
@@ -46,12 +46,27 @@ def precompute_graph_intelligence(G: nx.MultiDiGraph) -> nx.MultiDiGraph:
     return G
 
 
-def snap_gps_to_directed_node(G: nx.MultiDiGraph, lat: float, lon: float, is_origin: bool = True) -> int:
-    try:
-        u, v, _ = ox.distance.nearest_edges(G, lon, lat)
-        return int(v) if is_origin else int(u)
-    except Exception:
-        return int(ox.distance.nearest_nodes(G, lon, lat))
+def snap_gps_to_directed_node(
+    G: nx.MultiDiGraph,
+    lat: float,
+    lon: float,
+    is_origin: bool = True,
+    max_snap_distance_m: float = 550.0,
+) -> int:
+    best_node = int(min(
+        G.nodes,
+        key=lambda n: haversine_seconds(lat, lon, float(G.nodes[n]["y"]), float(G.nodes[n]["x"]), max_speed_kmh=36.0)
+    ))
+    dist_m = haversine_seconds(
+        lat, lon, float(G.nodes[best_node]["y"]), float(G.nodes[best_node]["x"]), max_speed_kmh=36.0
+    ) * 10.0
+    if dist_m > max_snap_distance_m:
+        raise ValueError(f"Point GPS hors réseau routier carrossable ({round(dist_m)} m d'une voie valide).")
+    if is_origin:
+        succs = list(G.successors(best_node))
+        return int(succs[0]) if succs else best_node
+    preds = list(G.predecessors(best_node))
+    return int(preds[0]) if preds else best_node
 
 
 def is_toll_edge(edge_data: dict) -> bool:
@@ -186,6 +201,8 @@ def time_dependent_astar(
             best_dec = float("inf")
             best_real = float("inf")
             for _, edge_data in G[u][v].items():
+                if not is_edge_physically_passable(edge_data):
+                    continue
                 if avoid_tolls and is_toll_edge(edge_data):
                     continue
                 dec_tt, real_tt, is_rough = compute_spatiotemporal_edge_cost(
