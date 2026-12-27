@@ -1,5 +1,6 @@
 ---
 pipeline_tag: object-detection
+license: agpl-3.0
 tags:
   - yolov11
   - road-safety
