@@ -16,7 +16,7 @@ L'application lit le graphe local `data/interim/abidjan_strongly_connected.graph
 
 Le checkpoint utilisé par l'observateur vision est `models/vision/road_surface_v2.pt` (YOLO11s, classe `pothole_damage`). L'app Streamlit de navigation ne le charge pas. Le modèle de trafic utilisé par le calcul d'itinéraire est le STGCN distinct `models/pulse_stgcn.pt`.
 
-Avant de créer un dépôt public de modèle, confirmer les droits de redistribution du dataset source et les conditions applicables aux poids YOLO11s. La fiche du dataset source déclare `openrail`, mais sa README est vide; ce dépôt ne contient donc pas assez d'information pour attribuer une licence de redistribution. Garder le dépôt privé jusqu'à ce que ces droits soient établis.
+Le dataset source identifie son origine Roboflow Universe et indique CC BY 4.0 dans `README.dataset.txt`; conserver cette attribution. Les métadonnées HF déclarent aussi `openrail`. Ultralytics indique que YOLO11 et les modèles entraînés avec cette suite relèvent d'AGPL-3.0, sauf licence Enterprise distincte. Avant de rendre le modèle et l'application publics, appliquer explicitement les conditions retenues au dépôt GitHub complet et au dépôt HF. Le dépôt HF de préparation reste privé jusqu'à ce choix.
 
 Après validation des droits, créer un dépôt Hugging Face de type `model`, y ajouter le checkpoint et une fiche de modèle qui précise la provenance des données, les métriques de `docs/vision_training.md`, les limites, la licence confirmée et les instructions d'inférence. Ne pas présenter les scores actuels comme une validation terrain à Abidjan.
 
