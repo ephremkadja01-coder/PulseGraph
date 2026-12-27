@@ -31,6 +31,15 @@ result = observer.analyze_frame("path/to/road-image.jpg")
 
 Inference defaults to CPU to avoid unnecessary GPU and battery use. Set `PULSEGRAPH_VISION_DEVICE=0` to opt into CUDA explicitly. The observer expects `yolo11n.pt` in the repository root and uses the fine-tuned checkpoint above when available.
 
+## Streamlit demo
+
+```bash
+PULSEGRAPH_VISION_DEVICE=cpu OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  nice -n 10 python -m streamlit run app.py --server.address 127.0.0.1
+```
+
+Open `http://127.0.0.1:8501`. The route map fills the screen, with a floating search panel for departure, destination, and route choices. Search covers the curated Abidjan directory and named roads and intersections in the local graph. It offers up to three distinct route options when available. This is planned-route guidance only; the app has no continuous GPS or live position tracking. A real driver app still needs mobile location and audio integration, operational monitoring, and field validation.
+
 ## Repository contents
 
 - `src/pulsegraph/vision/`: image inference and road observation

@@ -1,10 +1,9 @@
 import os
-import time
 from pathlib import Path
 
 import cv2
-import numpy as np
 import networkx as nx
+import numpy as np
 from ultralytics import YOLO
 
 SURFACE_WEIGHTS = Path("models/vision/road_surface_v2.pt")
@@ -12,148 +11,209 @@ FALLBACK_WEIGHTS = Path("models/vision/best.pt")
 TRAFFIC_WEIGHTS = Path("yolo11n.pt")
 INFERENCE_DEVICE = os.getenv("PULSEGRAPH_VISION_DEVICE", "cpu")
 
+# COCO class IDs. A COCO detector cannot identify a gbaka specifically, and a
+# stop sign is not a road blockage, so neither is reported as such here.
 COCO_TO_ABIDJAN = {
-    2: "car",          # voiture
-    5: "bus_gbaka",    # bus / gbaka
-    7: "bus_gbaka",    # camion / minicar
-    3: "moto",         # moto
-    1: "moto",         # deux-roues
-    0: "obstacle",     # pieton sur chaussee
-    11: "obstacle",    # panneau / blocage
+    0: "person",
+    1: "bicycle",
+    2: "car",
+    3: "motorcycle",
+    5: "bus",
+    7: "truck",
 }
 
+CLASS_COLORS = {
+    "pothole": (0, 69, 255),
+    "water_candidate": (255, 120, 0),
+    "person": (50, 50, 255),
+    "bicycle": (80, 220, 100),
+    "motorcycle": (80, 220, 100),
+    "car": (235, 180, 0),
+    "bus": (0, 165, 255),
+    "truck": (180, 120, 255),
+}
+
+
 class PulseRoadObserver:
-    """
-    Detecteur hybride 6 classes pour PulseGraph Abidjan :
-    1. flooded_road (analyse colorimetrique + reflets eau sur chaussee)
-    2. pothole (modele YOLO fine-tune surface)
-    3. car, 4. bus_gbaka, 5. moto, 6. obstacle (detecteur trafic YOLO11n)
-    """
-    def __init__(self):
-        w_path = SURFACE_WEIGHTS if SURFACE_WEIGHTS.exists() else (FALLBACK_WEIGHTS if FALLBACK_WEIGHTS.exists() else None)
+    """Analyse une image fixe sans transformer une détection en détour automatique."""
+
+    def __init__(self) -> None:
+        surface_path = next(
+            (path for path in (SURFACE_WEIGHTS, FALLBACK_WEIGHTS) if path.is_file()),
+            None,
+        )
         if not TRAFFIC_WEIGHTS.is_file():
             raise FileNotFoundError(f"Poids du détecteur de trafic introuvables : {TRAFFIC_WEIGHTS}")
+
         self.inference_device = INFERENCE_DEVICE
-        self.surface_model = YOLO(str(w_path)) if w_path else None
+        self.surface_model = YOLO(str(surface_path)) if surface_path else None
         self.traffic_model = YOLO(str(TRAFFIC_WEIGHTS))
 
-    def _detect_water_flooding(self, bgr_img: np.ndarray) -> list[dict]:
-        """Detecte les larges nappes d'eau boueuse ou reflets lagunaires sur la moitie basse (chaussee)."""
-        h, w, _ = bgr_img.shape
-        road_roi = bgr_img[int(h * 0.45):, :]
+    def _detect_water_candidates(self, bgr_img: np.ndarray) -> list[dict]:
+        """Signale une grande zone de couleur compatible avec l'eau; ce n'est pas une détection de crue."""
+        height = bgr_img.shape[0]
+        roi_top = int(height * 0.55)
+        road_roi = bgr_img[roi_top:, :]
         hsv = cv2.cvtColor(road_roi, cv2.COLOR_BGR2HSV)
-        # Teintes eau boueuse / gris-bleu reflechissant a faible saturation et brillance moderee
-        mask_muddy = cv2.inRange(hsv, np.array([8, 25, 45]), np.array([32, 165, 195]))
-        mask_glare = cv2.inRange(hsv, np.array([85, 10, 110]), np.array([135, 95, 235]))
-        water_mask = cv2.bitwise_or(mask_muddy, mask_glare)
+        muddy = cv2.inRange(hsv, np.array([8, 25, 45]), np.array([32, 165, 195]))
+        glare = cv2.inRange(hsv, np.array([85, 10, 110]), np.array([135, 95, 235]))
+        mask = cv2.bitwise_or(muddy, glare)
+        kernel = np.ones((5, 5), dtype=np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
 
-        contours, _ = cv2.findContours(water_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        flood_boxes = []
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         roi_area = float(road_roi.shape[0] * road_roi.shape[1])
-        for cnt in contours:
-            area = cv2.contourArea(cnt)
-            if area > roi_area * 0.14:
-                x, y, bw, bh = cv2.boundingRect(cnt)
-                conf = min(0.94, round(0.62 + (area / roi_area), 2))
-                flood_boxes.append({
-                    "class": "flooded_road",
-                    "confidence": conf,
-                    "bbox": [int(x), int(y + h * 0.45), int(x + bw), int(y + h * 0.45 + bh)],
-                })
-        return flood_boxes
+        candidates = []
+        for contour in contours:
+            area_ratio = cv2.contourArea(contour) / max(roi_area, 1.0)
+            if area_ratio < 0.25:
+                continue
+            x, y, box_width, box_height = cv2.boundingRect(contour)
+            candidates.append(
+                {
+                    "class": "water_candidate",
+                    "confidence": None,
+                    "area_ratio": round(area_ratio, 3),
+                    "bbox": [x, y + roi_top, x + box_width, y + roi_top + box_height],
+                    "evidence": "heuristique couleur, confirmation requise",
+                }
+            )
+        return candidates
 
-    def analyze_frame(self, image_path_or_array, conf_thresh: float = 0.30) -> dict:
+    def analyze_frame(self, image_path_or_array, conf_thresh: float = 0.45) -> dict:
         if isinstance(image_path_or_array, (str, Path)):
-            img = cv2.imread(str(image_path_or_array))
+            image = cv2.imread(str(image_path_or_array))
+        elif image_path_or_array is None:
+            image = None
         else:
-            img = image_path_or_array.copy()
-        if img is None or img.ndim != 3 or img.shape[2] != 3:
+            image = np.asarray(image_path_or_array)
+
+        if image is None or image.ndim != 3 or image.shape[2] != 3:
             raise ValueError("Image invalide : une image couleur BGR lisible est requise.")
+        if not 0.0 < conf_thresh < 1.0:
+            raise ValueError("Le seuil de confiance doit être compris entre 0 et 1.")
 
-        detections = []
-        counts = {"flooded_road": 0, "pothole": 0, "car": 0, "bus_gbaka": 0, "moto": 0, "obstacle": 0}
+        detections: list[dict] = []
+        counts = {
+            "pothole": 0,
+            "water_candidate": 0,
+            "person": 0,
+            "bicycle": 0,
+            "motorcycle": 0,
+            "car": 0,
+            "bus": 0,
+            "truck": 0,
+        }
 
-        # 1. Detection nids-de-poule / chaussee degradee
         if self.surface_model is not None:
-            res_surf = self.surface_model.predict(
-                img, conf=conf_thresh, device=self.inference_device, verbose=False
+            result = self.surface_model.predict(
+                image,
+                conf=conf_thresh,
+                device=self.inference_device,
+                verbose=False,
             )[0]
-            for box in res_surf.boxes:
-                x1, y1, x2, y2 = [int(v) for v in box.xyxy[0].tolist()]
-                c = round(float(box.conf[0]), 2)
-                detections.append({"class": "pothole", "confidence": c, "bbox": [x1, y1, x2, y2]})
+            for box in result.boxes:
+                x1, y1, x2, y2 = (int(value) for value in box.xyxy[0].tolist())
+                confidence = float(box.conf[0])
+                detections.append(
+                    {
+                        "class": "pothole",
+                        "confidence": round(confidence, 3),
+                        "bbox": [x1, y1, x2, y2],
+                        "evidence": "modèle de surface; vérification visuelle requise",
+                    }
+                )
                 counts["pothole"] += 1
 
-        # 2. Detection trafic & obstacles (car, bus_gbaka, moto, obstacle)
-        res_traf = self.traffic_model.predict(
-            img, conf=conf_thresh, device=self.inference_device, verbose=False
+        traffic_result = self.traffic_model.predict(
+            image,
+            conf=max(conf_thresh, 0.40),
+            device=self.inference_device,
+            verbose=False,
         )[0]
-        for box in res_traf.boxes:
-            cls_id = int(box.cls[0])
-            if cls_id in COCO_TO_ABIDJAN:
-                label = COCO_TO_ABIDJAN[cls_id]
-                x1, y1, x2, y2 = [int(v) for v in box.xyxy[0].tolist()]
-                c = round(float(box.conf[0]), 2)
-                detections.append({"class": label, "confidence": c, "bbox": [x1, y1, x2, y2]})
-                counts[label] += 1
+        for box in traffic_result.boxes:
+            class_id = int(box.cls[0])
+            label = COCO_TO_ABIDJAN.get(class_id)
+            if label is None:
+                continue
+            x1, y1, x2, y2 = (int(value) for value in box.xyxy[0].tolist())
+            detections.append(
+                {
+                    "class": label,
+                    "confidence": round(float(box.conf[0]), 3),
+                    "bbox": [x1, y1, x2, y2],
+                    "evidence": "détecteur COCO générique",
+                }
+            )
+            counts[label] += 1
 
-        # 3. Detection chaussee inondee
-        for fb in self._detect_water_flooding(img):
-            detections.append(fb)
-            counts["flooded_road"] += 1
+        water_candidates = self._detect_water_candidates(image)
+        detections.extend(water_candidates)
+        counts["water_candidate"] = len(water_candidates)
 
-        # Calcul du score de severite routiere et de la vitesse effective deduite
-        vehicle_load = counts["car"] + 1.8 * counts["bus_gbaka"] + 0.4 * counts["moto"]
-        road_hazard_score = min(1.0, round(0.45 * counts["flooded_road"] + 0.25 * counts["pothole"] + 0.20 * counts["obstacle"], 2))
-        congestion_score = min(1.0, round(vehicle_load / 14.0, 2))
-
-        inferred_speed_kmh = 45.0
-        if counts["flooded_road"] > 0:
-            inferred_speed_kmh = 7.0
-        elif counts["pothole"] >= 2 or congestion_score >= 0.70:
-            inferred_speed_kmh = 10.0
-        elif counts["pothole"] == 1 or congestion_score >= 0.45:
-            inferred_speed_kmh = 18.0
-
-        annotated = self._draw_boxes(img.copy(), detections)
+        pothole_confidences = [
+            detection["confidence"]
+            for detection in detections
+            if detection["class"] == "pothole"
+        ]
+        annotated = self._draw_boxes(image.copy(), detections)
         return {
             "detections": detections,
             "counts": counts,
-            "road_hazard_score": road_hazard_score,
-            "congestion_score": congestion_score,
-            "inferred_speed_kmh": inferred_speed_kmh,
-            "reroute_recommended": (counts["flooded_road"] > 0 or counts["pothole"] >= 2 or congestion_score >= 0.70),
+            "pothole_max_confidence": max(pothole_confidences, default=0.0),
+            "surface_model_available": self.surface_model is not None,
+            "route_change_allowed": False,
+            "review_required": bool(pothole_confidences or water_candidates),
             "annotated_rgb": cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB),
         }
 
-    def _draw_boxes(self, img: np.ndarray, detections: list[dict]) -> np.ndarray:
-        palette = {
-            "flooded_road": (255, 120, 0),
-            "pothole": (0, 69, 255),
-            "bus_gbaka": (0, 165, 255),
-            "car": (235, 180, 0),
-            "moto": (80, 220, 100),
-            "obstacle": (50, 50, 255),
+    def _draw_boxes(self, image: np.ndarray, detections: list[dict]) -> np.ndarray:
+        display_names = {
+            "pothole": "trou candidat",
+            "water_candidate": "couleur eau ?",
+            "person": "personne",
+            "bicycle": "vélo",
+            "motorcycle": "moto",
+            "car": "voiture",
+            "bus": "bus",
+            "truck": "camion",
         }
-        for d in detections:
-            x1, y1, x2, y2 = d["bbox"]
-            color = palette.get(d["class"], (255, 255, 255))
-            cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
-            txt = f"{d['class']} {int(d['confidence']*100)}%"
-            cv2.putText(img, txt, (x1, max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.52, color, 2)
-        return img
+        for detection in detections:
+            x1, y1, x2, y2 = detection["bbox"]
+            color = CLASS_COLORS.get(detection["class"], (255, 255, 255))
+            cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+            confidence = detection.get("confidence")
+            suffix = f" {confidence:.0%}" if confidence is not None else " · heuristique"
+            text = f"{display_names.get(detection['class'], detection['class'])}{suffix}"
+            cv2.putText(
+                image,
+                text,
+                (x1, max(18, y1 - 6)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.52,
+                color,
+                2,
+            )
+        return image
 
-    def inject_visual_observation_to_graph(
-        self, G: nx.MultiDiGraph, lat: float, lon: float, analysis: dict, heading_deg: float | None = None
+    def match_observation_to_edge(
+        self,
+        graph: nx.MultiDiGraph,
+        lat: float,
+        lon: float,
+        heading_deg: float | None = None,
     ) -> tuple[int, int]:
-        """Projette la detection camera sur l'arete GPS exacte (u, v) du graphe d'Abidjan."""
-        from pulsegraph.routing.realtime_tracker import heading_aware_map_match, LIVE_TELEMETRY_STORE
+        """Projette une position fournie par l'utilisateur sur une arête; ne crée aucun impact de route."""
+        from pulsegraph.routing.spatial_index import nearest_node_fast
+        from pulsegraph.routing.realtime_tracker import heading_aware_map_match
 
-        u, v = heading_aware_map_match(G, lat, lon, heading_deg=heading_deg)
-        LIVE_TELEMETRY_STORE[(u, v)] = {
-            "speed_kmh": float(analysis["inferred_speed_kmh"]),
-            "ts": time.time(),
-            "samples": 3,
-            "source": "dashcam_vision",
-        }
-        return u, v
+        _, snap_distance_m = nearest_node_fast(graph, lat, lon)
+        if snap_distance_m > 100.0:
+            raise ValueError(
+                f"Le point choisi est à {snap_distance_m:.0f} m d'une route du graphe. "
+                "Choisissez un point plus proche d'une chaussée."
+            )
+        edge = heading_aware_map_match(graph, lat, lon, heading_deg=heading_deg)
+        if not graph.has_edge(*edge):
+            raise ValueError("Aucune arête routière exploitable à proximité du point choisi.")
+        return edge

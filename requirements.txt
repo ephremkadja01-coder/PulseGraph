@@ -1,4 +1,5 @@
 fastapi>=0.110
+folium>=0.16
 huggingface_hub>=0.25
 httpx>=0.27
 networkx>=3.2
@@ -8,6 +9,8 @@ osmnx>=1.9
 pydantic>=2.6
 pyyaml>=6.0
 scipy>=1.12
+streamlit>=1.36
+streamlit-folium>=0.22
 torch>=2.1
 ultralytics>=8.3
 uvicorn[standard]>=0.27

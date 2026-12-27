@@ -1,37 +1,28 @@
-# Entraînement du modèle de vision PulseGraph
+# Entraînement du détecteur de dommages routiers
 
-Le modèle cible est YOLO11n, affiné sur six classes : `pothole`, `flooded_road`,
-`car`, `bus_gbaka`, `motorcycle` et `obstacle`. Le fichier de classes et les
-chemins d'images sont définis dans `data/vision/data.yaml`.
+Le checkpoint `models/vision/road_surface_v2.pt` est un YOLO11s fine-tuné pour une seule classe : `pothole_damage`. Il ne détecte pas directement les inondations. L'interface signale séparément des zones de couleur compatibles avec de l'eau au moyen d'une heuristique OpenCV, qui n'est pas une confirmation de crue.
 
-## Préparer les annotations
+## Données et entraînement
 
-Placer les images et leurs annotations YOLO dans les dossiers suivants :
-
-```text
-data/vision/
-├── images/{train,val}/
-└── labels/{train,val}/
-```
-
-Chaque image doit avoir un fichier texte de même nom dans le dossier `labels`
-correspondant. Une ligne d'annotation suit le format YOLO :
-`class_id x_center y_center width height`, avec les coordonnées normalisées
-entre 0 et 1. Les identifiants de classe sont listés dans `data.yaml`.
-
-## Entraîner
-
-Après installation des dépendances Python du projet :
+Le script `scripts/train_vision_v2.py` a importé le dataset Hugging Face `Ryukijano/Pothole-detection-Yolov8`, puis entraîné 40 époques sur 200 images train et 100 images validation. Le meilleur checkpoint a été obtenu à l'époque 35. L'AMP est désactivé pour éviter les pertes NaN constatées sur la NVIDIA T500; le batch a été ramené de 8 à 4 pour tenir dans sa mémoire.
 
 ```bash
-python scripts/train_vision.py --epochs 50 --imgsz 640 --batch 8 --workers 4
+python scripts/train_vision_v2.py
 ```
 
-Le script utilise automatiquement CUDA si disponible, sinon le CPU. Pour forcer
-la Quadro T500, ajouter `--device 0`. Les poids entraînés sont copiés vers
-`models/vision/best.pt`; les sorties détaillées restent sous
-`models/vision/runs/pulsegraph_yolo11n/`.
+Le script copie le meilleur checkpoint dans `models/vision/road_surface_v2.pt`. Le dossier de données local et les journaux `runs/` sont ignorés par Git.
 
-Un checkpoint PulseGraph utilisable n'est pas fourni avant l'entraînement sur
-des images annotées d'Abidjan. Le modèle COCO `yolo11n.pt` est seulement le point
-de départ du fine-tuning.
+## Mesures sur la validation
+
+| Mesure au meilleur checkpoint | Résultat |
+| --- | ---: |
+| Précision | 0,512 |
+| Rappel | 0,465 |
+| mAP50 | 0,453 |
+| mAP50–95 | 0,213 |
+
+Ce jeu est petit et provient d'un dataset externe. Ces résultats ne démontrent pas une performance fiable sur les routes d'Abidjan et ne justifient pas une décision de conduite automatique. L'interface présente les sorties comme des candidats à vérifier; aucun candidat isolé ne change le trajet.
+
+## Inférence
+
+`PulseRoadObserver` utilise le CPU par défaut. Le GPU peut être activé explicitement avec `PULSEGRAPH_VISION_DEVICE=0`. Une image fixe ne donne pas, à elle seule, la distance physique du trou, le GPS fiable de la prise de vue ou l'état réel de la voie; ces informations doivent venir d'un dispositif caméra/GPS synchronisé et de validations terrain.
