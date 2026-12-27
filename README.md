@@ -38,7 +38,7 @@ PULSEGRAPH_VISION_DEVICE=cpu OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_TH
   nice -n 10 python -m streamlit run app.py --server.address 127.0.0.1
 ```
 
-Open `http://127.0.0.1:8501`. The route map fills the screen, with a floating search panel for departure, destination, and route choices. Search covers the curated Abidjan directory and named roads and intersections in the local graph. It offers up to three distinct route options when available. This is planned-route guidance only; the app has no continuous GPS or live position tracking. A real driver app still needs mobile location and audio integration, operational monitoring, and field validation.
+Open `http://127.0.0.1:8501`. The route map fills the screen, with a floating search panel for departure, destination, and route choices. The panel can be collapsed. Search covers the curated Abidjan directory and named roads and intersections in the local graph. It offers up to three distinct route options when available. The map's location control asks the browser to center on the device; browser location permission and a secure context are required. This is planned-route guidance only and does not track movement continuously.
 
 ## Repository contents
 

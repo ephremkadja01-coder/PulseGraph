@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 import folium
+from folium.plugins import LocateControl
 import osmnx as ox
 import streamlit as st
 from streamlit_folium import st_folium
@@ -39,7 +40,28 @@ st.markdown(
       div.st-key-pg-floating-panel {position:fixed; z-index:10000; top:16px; left:16px;
         width:min(390px, calc(100vw - 32px)); max-height:calc(100vh - 32px); overflow-y:auto;
         background:#fff; border:1px solid #e4e7ec; border-radius:16px; padding:14px 16px;
-        box-shadow:0 10px 30px rgba(16,24,40,.22);}
+        box-shadow:0 10px 30px rgba(16,24,40,.22); color:#101828;}
+      div.st-key-pg-floating-panel label,
+      div.st-key-pg-floating-panel [data-testid="stWidgetLabel"] p,
+      div.st-key-pg-floating-panel [data-testid="stCaptionContainer"] p,
+      div.st-key-pg-floating-panel [data-testid="stMarkdownContainer"] p,
+      div.st-key-pg-floating-panel h1, div.st-key-pg-floating-panel h2,
+      div.st-key-pg-floating-panel h3 {color:#344054 !important; opacity:1 !important;}
+      div.st-key-pg-floating-panel [data-baseweb="input"] > div,
+      div.st-key-pg-floating-panel [data-baseweb="select"] > div {
+        background:#fff !important; border-color:#cbd5e1 !important;}
+      div.st-key-pg-floating-panel input,
+      div.st-key-pg-floating-panel [data-baseweb="select"] span {color:#101828 !important; opacity:1 !important;}
+      div.st-key-pg-floating-panel button[kind="primary"] {background:#1677ff !important;
+        border-color:#1677ff !important; color:#fff !important;}
+      div.st-key-pg-floating-panel [data-testid="stBaseButton-primary"] {
+        background:#1677ff !important; border-color:#1677ff !important; color:#fff !important;}
+      div.st-key-pg-floating-panel [data-testid="stExpander"] summary,
+      div.st-key-pg-floating-panel [data-testid="stExpander"] summary p {
+        color:#344054 !important; opacity:1 !important;}
+      [data-baseweb="popover"] [role="option"] {color:#101828 !important;}
+      div.st-key-pg-floating-panel [data-testid="stExpander"] {
+        border:0; background:transparent;}
       iframe[title="streamlit_folium.st_folium"] {position:fixed !important; inset:0 !important;
         width:100vw !important; height:100vh !important; min-height:100vh !important;
         z-index:2 !important; border:0 !important;}
@@ -56,7 +78,7 @@ st.markdown(
       .pg-next-text {font-size:1.25rem;font-weight:700;color:#101828;margin-top:3px;}
       @media (max-width: 700px) {
         div.st-key-pg-floating-panel {top:10px; left:10px; width:min(380px, calc(100vw - 20px));
-          max-height:68vh; padding:11px 12px; border-radius:14px;}
+          max-height:80vh; padding:11px 12px; border-radius:14px;}
         .pg-brand {margin:0 0 5px;}
         .pg-mark {width:34px;height:34px;border-radius:11px;font-size:19px;}
         .pg-brand-name {font-size:1.15rem;}
@@ -246,151 +268,152 @@ def swap_places():
 
 
 with st.container(key="pg-floating-panel"):
-    st.markdown(
-        '<div class="pg-brand"><div class="pg-mark">P</div><div>'
-        '<div class="pg-brand-name">PulseGraph</div>'
-        '<div class="pg-brand-sub">Itinéraires à Abidjan</div></div></div>',
-        unsafe_allow_html=True,
-    )
-
-    st.text_input("Départ", key="origin_query", placeholder="Ville, rue, carrefour…")
-    origin_matches = search_catalog(st.session_state.origin_query, SEARCH_CATALOG)
-    if origin_matches:
-        origin_ids = [entry["id"] for entry in origin_matches]
-        if st.session_state.get("origin_choice") not in origin_ids:
-            best = next((entry for entry in origin_matches if entry["kind"] == "Lieu"), origin_matches[0])
-            st.session_state.origin_choice = best["id"]
-        origin_choice = st.selectbox(
-            "Résultats de départ", origin_ids,
-            format_func=lambda value: next(entry["label"] for entry in origin_matches if entry["id"] == value),
-            key="origin_choice", label_visibility="collapsed",
+    with st.expander("Rechercher un trajet", expanded=True, key="pg-route-panel", on_change="rerun"):
+        st.markdown(
+            '<div class="pg-brand"><div class="pg-mark">P</div><div>'
+            '<div class="pg-brand-name">PulseGraph</div>'
+            '<div class="pg-brand-sub">Itinéraires à Abidjan</div></div></div>',
+            unsafe_allow_html=True,
         )
-        origin = next(entry for entry in origin_matches if entry["id"] == origin_choice)
-    else:
-        origin = SEARCH_CATALOG[0]
-        st.caption("Aucun résultat pour ce départ.")
 
-    st.text_input("Destination", key="destination_query", placeholder="Ville, rue, carrefour…")
-    destination_matches = search_catalog(st.session_state.destination_query, SEARCH_CATALOG)
-    if destination_matches:
-        destination_ids = [entry["id"] for entry in destination_matches]
-        if st.session_state.get("destination_choice") not in destination_ids:
-            best = next((entry for entry in destination_matches if entry["kind"] == "Lieu"), destination_matches[0])
-            st.session_state.destination_choice = best["id"]
-        destination_choice = st.selectbox(
-            "Résultats de destination", destination_ids,
-            format_func=lambda value: next(entry["label"] for entry in destination_matches if entry["id"] == value),
-            key="destination_choice", label_visibility="collapsed",
-        )
-        destination = next(entry for entry in destination_matches if entry["id"] == destination_choice)
-    else:
-        destination = SEARCH_CATALOG[0]
-        st.caption("Aucun résultat pour cette destination.")
-    st.button("⇄ Inverser le trajet", help="Inverser le départ et l’arrivée", on_click=swap_places)
-
-    st.caption(
-        f"{sum(entry['kind'] == 'Rue / route' for entry in SEARCH_CATALOG):,} rues et routes · "
-        f"{sum(entry['kind'] == 'Carrefour' for entry in SEARCH_CATALOG):,} carrefours"
-    )
-
-    with st.expander("Options", expanded=False):
-        vehicle_type = st.radio(
-            "Véhicule", ["car", "moto"],
-            format_func=lambda value: "Voiture" if value == "car" else "Moto",
-            horizontal=True,
-        )
-        weather = st.selectbox(
-            "Météo", ["clear", "light_rain", "heavy_rain"],
-            format_func={"clear": "Temps sec", "light_rain": "Pluie", "heavy_rain": "Forte pluie"}.get,
-        )
-        departure_hour = st.slider("Heure de départ", 0, 23, 17)
-        avoid_bad_roads = st.checkbox("Éviter les routes dégradées", value=False)
-
-    valid_search = bool(origin_matches and destination_matches)
-    if st.button("Chercher les itinéraires", type="primary", use_container_width=True, disabled=not valid_search):
-        source_node = snap_gps_to_directed_node(GRAPH, origin["lat"], origin["lon"])
-        target_node = snap_gps_to_directed_node(GRAPH, destination["lat"], destination["lon"])
-        current_penalties = get_live_telemetry_penalties(GRAPH)
-        request_key = (
-            source_node, target_node, departure_hour, weather, vehicle_type, avoid_bad_roads,
-            tuple(sorted(current_penalties.items())),
-            tuple(sorted(st.session_state.confirmed_blocked_edges)),
-        )
-        generated_routes = []
-        seen_paths = set()
-        for risk_aversion in (0.0, 0.25, 1.5):
-            candidate = calculate_route(*request_key, risk_aversion)
-            candidate_path = tuple(candidate["path"])
-            if candidate["found"] and candidate_path not in seen_paths:
-                seen_paths.add(candidate_path)
-                generated_routes.append(candidate)
-        generated_routes.sort(key=lambda candidate: candidate["duration_min"])
-        st.session_state.route_request_key = request_key
-        st.session_state.route_candidates = generated_routes
-        st.session_state.route_choice = 0
-
-    live_penalties = get_live_telemetry_penalties(GRAPH)
-    if valid_search:
-        request_key = (
-            snap_gps_to_directed_node(GRAPH, origin["lat"], origin["lon"]),
-            snap_gps_to_directed_node(GRAPH, destination["lat"], destination["lon"]),
-            departure_hour, weather, vehicle_type, avoid_bad_roads,
-            tuple(sorted(live_penalties.items())),
-            tuple(sorted(st.session_state.confirmed_blocked_edges)),
-        )
-        route_candidates = (
-            st.session_state.get("route_candidates", [])
-            if st.session_state.get("route_request_key") == request_key else []
-        )
-    else:
-        request_key = None
-        route_candidates = []
-
-    route = route_candidates[0] if route_candidates else {
-        "found": False, "path": [], "duration_min": float("inf"), "distance_km": 0.0,
-    }
-    if len(route_candidates) > 1:
-        candidate_ids = list(range(len(route_candidates)))
-        if st.session_state.get("route_choice") not in candidate_ids:
-            st.session_state.route_choice = candidate_ids[0]
-        selected_candidate = st.radio(
-            "Itinéraires", candidate_ids,
-            format_func=lambda index: (
-                f"{route_candidates[index]['duration_min']} min · "
-                f"{route_candidates[index]['distance_km']} km"
-            ),
-            key="route_choice",
-        )
-        route = route_candidates[selected_candidate]
-    elif route["found"]:
-        st.info(f"{route['duration_min']} min · {route['distance_km']} km")
-    elif st.session_state.get("route_request_key") == request_key:
-        st.warning("Aucun itinéraire trouvé avec ces choix.")
-
-    if route["found"]:
-        directions = extract_turn_by_turn_instructions(GRAPH, route["path"])
-        with st.expander("Consignes du trajet", expanded=False):
-            voice_text = ". ".join(
-                f"{step['instruction']}. Après environ {step['distance_m']} mètres"
-                for step in directions
+        st.text_input("Départ", key="origin_query", placeholder="Ville, rue, carrefour…")
+        origin_matches = search_catalog(st.session_state.origin_query, SEARCH_CATALOG)
+        if origin_matches:
+            origin_ids = [entry["id"] for entry in origin_matches]
+            if st.session_state.get("origin_choice") not in origin_ids:
+                best = next((entry for entry in origin_matches if entry["kind"] == "Lieu"), origin_matches[0])
+                st.session_state.origin_choice = best["id"]
+            origin_choice = st.selectbox(
+                "Résultats de départ", origin_ids,
+                format_func=lambda value: next(entry["label"] for entry in origin_matches if entry["id"] == value),
+                key="origin_choice", label_visibility="collapsed",
             )
-            safe_voice_text = json.dumps(voice_text, ensure_ascii=False).replace("</", "<\\/")
-            st.iframe(
-                f"""<button id="speak" style="border:0;border-radius:9px;background:#1677ff;color:#fff;
-                padding:10px 14px;font:600 15px system-ui;cursor:pointer">▶ Écouter</button>
-                <span id="state" style="margin-left:10px;font:14px system-ui;color:#667085">Lecture sur demande</span>
-                <script>
-                const text={safe_voice_text};
-                document.getElementById('speak').onclick=()=>{{
-                  if(!('speechSynthesis' in window)){{document.getElementById('state').textContent='Audio indisponible';return;}}
-                  window.speechSynthesis.cancel();const msg=new SpeechSynthesisUtterance(text);msg.lang='fr-FR';
-                  msg.onstart=()=>document.getElementById('state').textContent='Lecture en cours';
-                  msg.onend=()=>document.getElementById('state').textContent='Lecture terminée';window.speechSynthesis.speak(msg);
-                }};
-                </script>""",
-                height=52,
+            origin = next(entry for entry in origin_matches if entry["id"] == origin_choice)
+        else:
+            origin = SEARCH_CATALOG[0]
+            st.caption("Aucun résultat pour ce départ.")
+
+        st.text_input("Destination", key="destination_query", placeholder="Ville, rue, carrefour…")
+        destination_matches = search_catalog(st.session_state.destination_query, SEARCH_CATALOG)
+        if destination_matches:
+            destination_ids = [entry["id"] for entry in destination_matches]
+            if st.session_state.get("destination_choice") not in destination_ids:
+                best = next((entry for entry in destination_matches if entry["kind"] == "Lieu"), destination_matches[0])
+                st.session_state.destination_choice = best["id"]
+            destination_choice = st.selectbox(
+                "Résultats de destination", destination_ids,
+                format_func=lambda value: next(entry["label"] for entry in destination_matches if entry["id"] == value),
+                key="destination_choice", label_visibility="collapsed",
             )
-            st.text_area("Texte du guidage", value=voice_text, height=120, disabled=True, key="route_voice_transcript")
+            destination = next(entry for entry in destination_matches if entry["id"] == destination_choice)
+        else:
+            destination = SEARCH_CATALOG[0]
+            st.caption("Aucun résultat pour cette destination.")
+        st.button("⇄ Inverser le trajet", help="Inverser le départ et l’arrivée", on_click=swap_places)
+
+        st.caption(
+            f"{sum(entry['kind'] == 'Rue / route' for entry in SEARCH_CATALOG):,} rues et routes · "
+            f"{sum(entry['kind'] == 'Carrefour' for entry in SEARCH_CATALOG):,} carrefours"
+        )
+
+        with st.expander("Options", expanded=False):
+            vehicle_type = st.radio(
+                "Véhicule", ["car", "moto"],
+                format_func=lambda value: "Voiture" if value == "car" else "Moto",
+                horizontal=True,
+            )
+            weather = st.selectbox(
+                "Météo", ["clear", "light_rain", "heavy_rain"],
+                format_func={"clear": "Temps sec", "light_rain": "Pluie", "heavy_rain": "Forte pluie"}.get,
+            )
+            departure_hour = st.slider("Heure de départ", 0, 23, 17)
+            avoid_bad_roads = st.checkbox("Éviter les routes dégradées", value=False)
+
+        valid_search = bool(origin_matches and destination_matches)
+        if st.button("Chercher les itinéraires", type="primary", use_container_width=True, disabled=not valid_search):
+            source_node = snap_gps_to_directed_node(GRAPH, origin["lat"], origin["lon"])
+            target_node = snap_gps_to_directed_node(GRAPH, destination["lat"], destination["lon"])
+            current_penalties = get_live_telemetry_penalties(GRAPH)
+            request_key = (
+                source_node, target_node, departure_hour, weather, vehicle_type, avoid_bad_roads,
+                tuple(sorted(current_penalties.items())),
+                tuple(sorted(st.session_state.confirmed_blocked_edges)),
+            )
+            generated_routes = []
+            seen_paths = set()
+            for risk_aversion in (0.0, 0.25, 1.5):
+                candidate = calculate_route(*request_key, risk_aversion)
+                candidate_path = tuple(candidate["path"])
+                if candidate["found"] and candidate_path not in seen_paths:
+                    seen_paths.add(candidate_path)
+                    generated_routes.append(candidate)
+            generated_routes.sort(key=lambda candidate: candidate["duration_min"])
+            st.session_state.route_request_key = request_key
+            st.session_state.route_candidates = generated_routes
+            st.session_state.route_choice = 0
+
+        live_penalties = get_live_telemetry_penalties(GRAPH)
+        if valid_search:
+            request_key = (
+                snap_gps_to_directed_node(GRAPH, origin["lat"], origin["lon"]),
+                snap_gps_to_directed_node(GRAPH, destination["lat"], destination["lon"]),
+                departure_hour, weather, vehicle_type, avoid_bad_roads,
+                tuple(sorted(live_penalties.items())),
+                tuple(sorted(st.session_state.confirmed_blocked_edges)),
+            )
+            route_candidates = (
+                st.session_state.get("route_candidates", [])
+                if st.session_state.get("route_request_key") == request_key else []
+            )
+        else:
+            request_key = None
+            route_candidates = []
+
+        route = route_candidates[0] if route_candidates else {
+            "found": False, "path": [], "duration_min": float("inf"), "distance_km": 0.0,
+        }
+        if len(route_candidates) > 1:
+            candidate_ids = list(range(len(route_candidates)))
+            if st.session_state.get("route_choice") not in candidate_ids:
+                st.session_state.route_choice = candidate_ids[0]
+            selected_candidate = st.radio(
+                "Itinéraires", candidate_ids,
+                format_func=lambda index: (
+                    f"{route_candidates[index]['duration_min']} min · "
+                    f"{route_candidates[index]['distance_km']} km"
+                ),
+                key="route_choice",
+            )
+            route = route_candidates[selected_candidate]
+        elif route["found"]:
+            st.info(f"{route['duration_min']} min · {route['distance_km']} km")
+        elif st.session_state.get("route_request_key") == request_key:
+            st.warning("Aucun itinéraire trouvé avec ces choix.")
+
+        if route["found"]:
+            directions = extract_turn_by_turn_instructions(GRAPH, route["path"])
+            with st.expander("Consignes du trajet", expanded=False):
+                voice_text = ". ".join(
+                    f"{step['instruction']}. Après environ {step['distance_m']} mètres"
+                    for step in directions
+                )
+                safe_voice_text = json.dumps(voice_text, ensure_ascii=False).replace("</", "<\\/")
+                st.iframe(
+                    f"""<button id="speak" style="border:0;border-radius:9px;background:#1677ff;color:#fff;
+                    padding:10px 14px;font:600 15px system-ui;cursor:pointer">▶ Écouter</button>
+                    <span id="state" style="margin-left:10px;font:14px system-ui;color:#667085">Lecture sur demande</span>
+                    <script>
+                    const text={safe_voice_text};
+                    document.getElementById('speak').onclick=()=>{{
+                      if(!('speechSynthesis' in window)){{document.getElementById('state').textContent='Audio indisponible';return;}}
+                      window.speechSynthesis.cancel();const msg=new SpeechSynthesisUtterance(text);msg.lang='fr-FR';
+                      msg.onstart=()=>document.getElementById('state').textContent='Lecture en cours';
+                      msg.onend=()=>document.getElementById('state').textContent='Lecture terminée';window.speechSynthesis.speak(msg);
+                    }};
+                    </script>""",
+                    height=52,
+                )
+                st.text_area("Texte du guidage", value=voice_text, height=120, disabled=True, key="route_voice_transcript")
 
 map_center = [(origin["lat"] + destination["lat"]) / 2, (origin["lon"] + destination["lon"]) / 2]
 map_object = folium.Map(location=map_center, zoom_start=12, tiles="OpenStreetMap", control_scale=True)
@@ -415,16 +438,16 @@ if route["found"] and route["path"]:
     ])
 else:
     map_object.fit_bounds([[origin["lat"], origin["lon"]], [destination["lat"], destination["lon"]]])
+LocateControl(
+    position="topright",
+    strings={"title": "Me recentrer sur ma position", "popup": "Position actuelle"},
+    locateOptions={"enableHighAccuracy": True, "maxZoom": 17},
+).add_to(map_object)
 
-map_result = st_folium(
+st_folium(
     map_object,
     key="pulsegraph_fullscreen_map",
     height=1000,
     use_container_width=True,
-    returned_objects=["last_clicked"],
+    returned_objects=[],
 )
-if map_result and map_result.get("last_clicked"):
-    st.session_state.selected_hazard_location = {
-        "lat": float(map_result["last_clicked"]["lat"]),
-        "lon": float(map_result["last_clicked"]["lng"]),
-    }
