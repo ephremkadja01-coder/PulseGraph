@@ -1,7 +1,7 @@
 import math
 import time
 import networkx as nx
-from pulsegraph.routing.spatial_index import nearest_node_fast
+from pulsegraph.routing.spatial_index import nearest_directed_edge_fast
 from pulsegraph.routing.dynamic_astar import time_dependent_astar, haversine_seconds
 from pulsegraph.routing.context_engine import predict_speed_multipliers_from_stgcn
 
@@ -22,24 +22,8 @@ def angular_diff_deg(b1: float, b2: float) -> float:
 
 
 def heading_aware_map_match(G: nx.MultiDiGraph, lat: float, lon: float, heading_deg: float | None = None) -> tuple[int, int]:
-    center_node, _ = nearest_node_fast(G, lat, lon)
-    candidate_nodes = {center_node} | {int(n) for n in list(G.predecessors(center_node)) + list(G.successors(center_node))}
-    best_edge, best_score = None, float("inf")
-    for u in candidate_nodes:
-        u_lat, u_lon = float(G.nodes[u]["y"]), float(G.nodes[u]["x"])
-        for v in G.successors(u):
-            v_lat, v_lon = float(G.nodes[v]["y"]), float(G.nodes[v]["x"])
-            dist_sec = haversine_seconds(lat, lon, 0.5 * (u_lat + v_lat), 0.5 * (u_lon + v_lon), max_speed_kmh=36.0)
-            penalty = 0.0
-            if heading_deg is not None:
-                err = angular_diff_deg(heading_deg, compute_bearing_deg(u_lat, u_lon, v_lat, v_lon))
-                penalty = 0.0 if err < 45.0 else (err * 0.15 if err < 105.0 else 500.0)
-            if dist_sec + penalty < best_score:
-                best_score, best_edge = dist_sec + penalty, (int(u), int(v))
-    if best_edge is not None:
-        return best_edge
-    succs = list(G.successors(center_node))
-    return (center_node, int(succs[0])) if succs else (center_node, center_node)
+    edge, _ = nearest_directed_edge_fast(G, lat, lon, heading_deg=heading_deg)
+    return edge
 
 
 def ingest_gps_probe(G: nx.MultiDiGraph, lat: float, lon: float, observed_speed_kmh: float, heading_deg: float | None = None, is_parked: bool = False) -> tuple[int, int]:

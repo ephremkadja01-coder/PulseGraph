@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 import json
+from datetime import datetime
 from pulsegraph.config import INTERIM_GRAPH_PATH, PROCESSED_DIR
 from pulsegraph.routing.dynamic_astar import snap_gps_to_directed_node, precompute_graph_intelligence
 from pulsegraph.routing.spatial_index import get_graph_kdtree
@@ -14,6 +15,7 @@ from pulsegraph.data.live_traffic_fusion import (
     inject_abidjan_rush_simulation,
 )
 from pulsegraph.routing.vrp_optimizer import optimize_multi_drop_delivery
+from pulsegraph.routing.vision_route_optimizer import PulseGraphRouter
 from pulsegraph.routing.context_engine import ABIDJAN_LANDMARKS, VEHICLE_PROFILES, WEATHER_PROFILES, predict_speed_multipliers_from_stgcn
 from pulsegraph.routing.realtime_tracker import (
     LIVE_TELEMETRY_STORE,
@@ -37,6 +39,7 @@ get_graph_kdtree(G_ABIDJAN)
 predict_speed_multipliers_from_stgcn(18, "heavy_rain")
 predict_speed_multipliers_from_stgcn(19, "heavy_rain")
 print(f"Graphe pret : {G_ABIDJAN.number_of_nodes()} noeuds, {G_ABIDJAN.number_of_edges()} aretes.")
+PULSE_GRAPH_ROUTER = PulseGraphRouter(G_ABIDJAN)
 
 HAZARDS_FILE = PROCESSED_DIR / "live_hazards.json"
 
@@ -71,6 +74,29 @@ class HazardReport(BaseModel):
 class RouteRequest(BaseModel):
     origin: Waypoint
     destinations: list[Waypoint] = Field(..., min_length=1, max_length=8)
+    departure_hour: int = Field(17, ge=0, le=23)
+    weather: str = "clear"
+    vehicle_type: str = "car"
+    avoid_tolls: bool = False
+    avoid_bad_roads: bool = False
+    blocked_corridor: str | None = None
+
+
+class VisionRoadObservation(BaseModel):
+    observation_id: str
+    captured_at: datetime
+    lat: float = Field(..., ge=-90, le=90)
+    lon: float = Field(..., ge=-180, le=180)
+    class_name: str
+    confidence: float | None = Field(None, ge=0, le=1)
+    heading_deg: float | None = Field(None, ge=0, le=360)
+    confirmed: bool = False
+
+
+class VisionAwareRouteRequest(BaseModel):
+    origin: Waypoint
+    destination: Waypoint
+    observations: list[VisionRoadObservation] = Field(default_factory=list, max_length=500)
     departure_hour: int = Field(17, ge=0, le=23)
     weather: str = "clear"
     vehicle_type: str = "car"
@@ -223,6 +249,27 @@ def compute_route(req: RouteRequest):
     result["blocked_edges_count"] = len(blocked)
     result["active_hazards_count"] = len(LIVE_HAZARDS) + len(LIVE_TELEMETRY_STORE)
     return result
+
+
+@app.post("/api/route/vision-aware")
+def compute_vision_aware_route(req: VisionAwareRouteRequest):
+    """Rank routes using graph costs plus timestamped, geolocated road observations."""
+    try:
+        blocked, hazard_penalties = _get_blocked_and_hazards(req.blocked_corridor)
+        return PULSE_GRAPH_ROUTER.plan_routes(
+            origin={"lat": req.origin.lat, "lon": req.origin.lon},
+            destination={"lat": req.destination.lat, "lon": req.destination.lon},
+            observations=[observation.model_dump() for observation in req.observations],
+            departure_hour=req.departure_hour,
+            weather=req.weather,
+            vehicle_type=req.vehicle_type,
+            avoid_tolls=req.avoid_tolls,
+            avoid_bad_roads=req.avoid_bad_roads,
+            existing_hazard_penalties=hazard_penalties,
+            existing_blocked_edges=blocked,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/api/navigation/step")

@@ -37,22 +37,36 @@ The intended product takes a directed road graph, a trip request, and time-stamp
 | Graph route search | Implemented with time-dependent A* and route-risk costs | Stable callable interface with documented graph and cost schemas |
 | Computer vision | Image observer detects one custom road-damage class plus generic COCO road users | Convert timestamped, geolocated detections into validated road-segment observations |
 | Traffic prediction | STGCN checkpoint trained with METR-LA data; route code uses broad speed multipliers | Train and evaluate an edge-level delay/ETA model on representative Abidjan trip data |
-| Vision and graph fusion | The observer and router are separate; the Streamlit app does not load YOLO | Feed confidence-weighted, fresh, map-matched observations into route costs |
-| Integration by other developers | FastAPI routes and Python modules exist | Publish a versioned package/API contract and integration examples |
+| Vision and graph fusion | `PulseGraphRouter.plan_routes(...)` and `POST /api/route/vision-aware` accept timestamped, geolocated observations and use them as confidence- and age-weighted edge penalties | Replace the current generic penalty with a calibrated edge-delay model and publish its evaluation |
+| Integration by other developers | An in-tree Python façade and FastAPI endpoint exist | Publish a versioned standalone package, stable schemas, and integration examples |
 | User interface | Streamlit route-planning demo | Keep as a reference client for the reusable route service |
 
-The current public Hugging Face repository contains the vision checkpoints only. It is a component of PulseGraph, not yet the complete graph-and-vision route-optimization model. The current code does not derive GPS or distance from an image, and a detected pothole does not automatically change a route.
+The current public Hugging Face repository contains the vision checkpoints only. It is a component of PulseGraph, not yet a separately trained end-to-end graph-and-vision route model. A host application must attach capture time, GPS, and optionally heading to detections. The router can map these observations to directed edges and apply bounded penalties; an unconfirmed pothole cannot block a road. A still image by itself supplies no GPS or physical distance.
 
 ### Intended developer-facing contract
 
-The final integration should accept a graph, trip context, and optional observations in a documented shape, and return ranked route alternatives plus an explanation:
+The current Python façade accepts a graph, trip context, and optional observations in a documented shape, and returns ranked route alternatives plus an observation-fusion summary:
 
 ```python
-result = router.plan_route(
-    graph=road_graph,
+from datetime import datetime, timezone
+from pulsegraph.routing.vision_route_optimizer import PulseGraphRouter
+
+# road_graph is a directed networkx.MultiDiGraph loaded by the host application.
+router = PulseGraphRouter(road_graph)
+road_observations = [{
+    "observation_id": "camera-42-frame-108",
+    "captured_at": datetime.now(timezone.utc),
+    "lat": 5.3380,
+    "lon": -4.0110,
+    "heading_deg": 90.0,
+    "class_name": "pothole_damage",
+    "confidence": 0.87,
+    "confirmed": False,
+}]
+result = router.plan_routes(
     origin={"lat": 5.3265, "lon": -4.0205},
     destination={"lat": 5.3496, "lon": -3.9786},
-    departure_time="2026-12-27T17:00:00+00:00",
+    departure_hour=17,
     observations=road_observations,
 )
 ```
@@ -181,7 +195,46 @@ for detection in result["detections"]:
 
 The result also includes `annotated_rgb`, `pothole_max_confidence`, `surface_model_available`, `review_required`, and `route_change_allowed`. The traffic checkpoint is needed even when only reviewing pothole detections because `PulseRoadObserver` loads both models during initialization. Inference defaults to CPU. Set `PULSEGRAPH_VISION_DEVICE=0` only when CUDA use is intentional.
 
-To associate a confirmed observation with the graph, use `PulseRoadObserver.match_observation_to_edge(...)` with the Abidjan graph and a supplied latitude and longitude. The function rejects a point more than 100 m from a graph node. It does not infer GPS from the image.
+To associate an observation with the graph, use `PulseRoadObserver.match_observation_to_edge(...)` with the Abidjan graph and supplied latitude, longitude, and optional heading. It measures distance to road geometry, including points between graph nodes. It does not infer GPS from the image.
+
+## Integrate the route component in another Python app
+
+From a checkout of this repository, install only the extras the host app needs:
+
+```bash
+python -m pip install -e '.[vision,api]'
+```
+
+The graph is supplied by the host app and is not bundled in the Python package. The router accepts optional speed multipliers or an injected speed predictor with `departure_hour` and `weather` keyword arguments, so an integrator can connect its own calibrated traffic model:
+
+```python
+from datetime import datetime, timezone
+from pulsegraph.routing import PulseGraphRouter, RoadObservation
+
+# road_graph is a directed networkx.MultiDiGraph loaded by the host app.
+# projected_lat/lon must locate the detected road event, not just the camera.
+observation = RoadObservation.from_detection(
+    {"class": "pothole", "confidence": 0.87, "bbox": [180, 250, 270, 315]},
+    observation_id="camera-42-frame-108-box-1",
+    captured_at=datetime.now(timezone.utc),
+    projected_lat=5.3380,
+    projected_lon=-4.0110,
+    heading_deg=90.0,
+)
+router = PulseGraphRouter(road_graph, speed_predictor=my_edge_speed_predictor)
+result = router.plan_routes(
+    origin=(5.3265, -4.0205),
+    destination=(5.3496, -3.9786),
+    observations=[observation],
+    departure_hour=17,
+    weather="clear",
+    vehicle_type="car",
+)
+```
+
+`result["routes"]` contains distinct route candidates. `result["observation_fusion"]` reports which detections matched the graph, which were ignored and why, and which directed edges received soft penalties or confirmed closures. A public PyPI release and a locally trained Abidjan edge-delay model are not available yet; this interface is currently distributed from the source checkout.
+
+By default, observation weight decays with a 15-minute half-life and expires after 60 minutes. One unconfirmed pothole candidate contributes at most about a 2% edge-time increase; it cannot close an edge. A confirmed closure can block its matched directed edge. These are conservative integration rules, not learned severity estimates, and can be configured on `PulseGraphRouter`.
 
 ## Run the API
 
@@ -228,6 +281,7 @@ The checked-in metrics report test-set MAE of 1.248 km/h at 15 minutes, 1.247 km
 | `GET /api/landmarks` | Landmark, vehicle, weather, and hazard configuration |
 | `GET /api/places/search?q=...` | Search the curated Abidjan place directory |
 | `POST /api/route` | Calculate a route, optional multi-stop trip, and turn instructions |
+| `POST /api/route/vision-aware` | Rank route options using timestamped, geolocated road observations |
 | `POST /api/navigation/step` | Evaluate a navigation step and reroute when appropriate |
 | `POST /api/drive/tick` | Process a driver GPS/speed/heading tick |
 | `POST /api/report-hazard` | Add a reported hazard to the local hazard store |

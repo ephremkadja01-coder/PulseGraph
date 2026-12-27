@@ -64,12 +64,12 @@ The cost model must not treat every pothole box as a closure. It should apply co
 | Graph search | `src/pulsegraph/routing/dynamic_astar.py` | Route costs and return values need a versioned public contract |
 | Graph data | `data/interim/abidjan_strongly_connected.graphml` | This is a static snapshot; downstream users need a graph adapter contract |
 | Image detector | `src/pulsegraph/vision/road_observer.py` and HF weights | Single custom pothole class plus generic COCO objects; no built-in camera geolocation |
-| Observation matching | `PulseRoadObserver.match_observation_to_edge(...)` | Accepts supplied coordinates; not fused with the route planner's live edge costs |
+| Observation matching and fusion | `PulseGraphRouter.plan_routes(...)` map-matches timestamped observations to directed edges, discounts stale/uncertain reports, and passes bounded penalties to A* | Current penalties are explicit rules, not learned from Abidjan trip outcomes; a confirmed closure is the only vision event that blocks an edge |
 | Traffic model | `src/pulsegraph/models/stgcn.py` and `models/pulse_stgcn.pt` | Trained using METR-LA; its broad speed multiplier is not an Abidjan edge-level ETA model |
-| Python/API integration | Routing modules and `app/api/main.py` | No single `PulseGraphRouter.plan_route(...)` façade or stable integration package yet |
+| Python/API integration | `PulseGraphRouter.plan_routes(...)` and `POST /api/route/vision-aware` | In-tree only; no separately versioned package yet |
 | User demo | `app.py` | Demonstrates graph routing, but does not load YOLO or use image detections in route costs |
 
-The public Hugging Face repository currently hosts only the two vision checkpoints used by `PulseRoadObserver`. It is a vision component release, not the final reusable graph-and-vision route model.
+The public Hugging Face repository currently hosts only the two vision checkpoints used by `PulseRoadObserver`. It is a vision component release, not the final separately trained graph-and-vision route model. The integrated route façade works with the existing graph solver, but the delay estimate is not learned from local road-edge outcomes yet.
 
 ## Model and data requirements
 
@@ -99,11 +99,11 @@ Do not claim that the system avoids more delays than another navigation service 
 
 ## Implementation milestones
 
-1. Define shared dataclasses or schemas for `TripRequest`, `RoadObservation`, `EdgeCost`, and `RouteOption`.
-2. Add a `PulseGraphRouter` façade that accepts a graph and observations, calls map matching, and passes validated edge costs to the graph solver.
-3. Make observation confidence, freshness, corroboration, and expiry explicit configuration. Add tests that confirm a weak or stale detection cannot create a closure or trigger a large detour.
-4. Collect synchronized Abidjan traffic and vision data; train and compare edge-delay models against graph-only and historical baselines.
-5. Package the stable engine and publish its API, examples, model assets, and evaluation card. Keep Streamlit as one example client.
+1. Stabilize the existing `TripRequest`, `RoadObservation`, and route response schemas; keep them consistent across Python and FastAPI.
+2. Collect synchronized Abidjan trips, traffic probes, and geolocated camera observations with confirmed labels and outcomes.
+3. Train and evaluate an edge-delay model against graph-only and historical baselines using time- and corridor-separated splits.
+4. Add corroboration and confidence calibration from real observations, then verify that stale detections and minor pothole candidates do not cause disproportionate detours.
+5. Package the stable engine as a versioned library and publish API examples, model assets, and reproducible evaluation. Keep Streamlit as one example client.
 
 ## Safety boundary
 

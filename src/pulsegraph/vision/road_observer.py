@@ -204,16 +204,14 @@ class PulseRoadObserver:
         heading_deg: float | None = None,
     ) -> tuple[int, int]:
         """Projette une position fournie par l'utilisateur sur une arête; ne crée aucun impact de route."""
-        from pulsegraph.routing.spatial_index import nearest_node_fast
-        from pulsegraph.routing.realtime_tracker import heading_aware_map_match
+        from pulsegraph.routing.spatial_index import nearest_directed_edge_fast
 
-        _, snap_distance_m = nearest_node_fast(graph, lat, lon)
-        if snap_distance_m > 100.0:
+        edge, distance_m = nearest_directed_edge_fast(graph, lat, lon, heading_deg=heading_deg)
+        if distance_m > 100.0:
             raise ValueError(
-                f"Le point choisi est à {snap_distance_m:.0f} m d'une route du graphe. "
+                f"Le point choisi est à {distance_m:.0f} m d'une route du graphe. "
                 "Choisissez un point plus proche d'une chaussée."
             )
-        edge = heading_aware_map_match(graph, lat, lon, heading_deg=heading_deg)
         if not graph.has_edge(*edge):
             raise ValueError("Aucune arête routière exploitable à proximité du point choisi.")
         return edge

@@ -2,7 +2,7 @@
 
 ## Application de navigation sur Streamlit Community Cloud
 
-L'entrée de l'application est `app.py`. Le fichier `requirements.txt` contient les dépendances nécessaires à cette application. Les dépendances FastAPI, vision et entraînement sont dans `requirements-full.txt` pour les environnements de développement complets.
+L'entrée de l'application de démonstration est `app.py`. Le fichier `requirements.txt` contient ses dépendances. Le cœur réutilisable est `PulseGraphRouter.plan_routes(...)`, également exposé par `POST /api/route/vision-aware`. Les dépendances FastAPI, vision et entraînement sont dans `requirements-full.txt`.
 
 L'application lit le graphe local `data/interim/abidjan_strongly_connected.graphml` et les données STGCN dans `data/raw/` et `data/processed/`. Ces fichiers doivent être présents dans le dépôt déployé. Le graphe pèse environ 76 Mo; un démarrage à froid doit le charger en mémoire. La carte utilise des tuiles externes dans le navigateur.
 
@@ -14,7 +14,7 @@ L'application lit le graphe local `data/interim/abidjan_strongly_connected.graph
 
 ## Modèle de détection sur Hugging Face Hub
 
-Le checkpoint utilisé par l'observateur vision est `models/vision/road_surface_v2.pt` (YOLO11s, classe `pothole_damage`). L'app Streamlit de navigation ne le charge pas. Le modèle de trafic utilisé par le calcul d'itinéraire est le STGCN distinct `models/pulse_stgcn.pt`.
+Le dépôt [Hugging Face](https://huggingface.co/Ephrem-dev01/pulsegraph-road-surface-v2) contient les deux checkpoints vision de `PulseRoadObserver`. L'app Streamlit de démonstration ne les charge pas. L'interface réutilisable de routage accepte des observations horodatées et géolocalisées, les associe à des arêtes dirigées puis leur applique des pénalités bornées. Le modèle de trafic STGCN est distinct et utilise le tenseur METR-LA, pas des mesures calibrées rue par rue à Abidjan.
 
 Le dépôt de modèle Hugging Face est public et déclare AGPL-3.0. Le dataset source identifie son origine Roboflow Universe et indique CC BY 4.0 dans `README.dataset.txt`; conserver cette attribution. Les métadonnées HF du dataset déclarent aussi `openrail`. Ultralytics indique que YOLO11 et les modèles entraînés avec cette suite relèvent d'AGPL-3.0, sauf licence Enterprise distincte. Le dépôt GitHub source est public, mais ne contient pas encore de fichier `LICENSE`; ajouter le texte de licence choisi avant de considérer la conformité de distribution comme complète.
 
