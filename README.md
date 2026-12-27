@@ -1,51 +1,261 @@
-# PulseGraph Vision
+# PulseGraph
 
-PulseGraph Vision detects potholes and road damage in Abidjan imagery. The trained road surface model is a YOLO11s checkpoint; `road_observer.py` combines it with a YOLO11n traffic detector and a lightweight color mask for flooding.
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Streamlit](https://img.shields.io/badge/Interface-Streamlit-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
+[![Hugging Face](https://img.shields.io/badge/🤗_Hugging_Face-Road_Observer-FFD21E)](https://huggingface.co/Ephrem-dev01/pulsegraph-road-surface-v2)
+[![Last commit](https://img.shields.io/github/last-commit/ephremkadja01-coder/PulseGraph?logo=github)](https://github.com/ephremkadja01-coder/PulseGraph/commits/main)
 
-## Model
+PulseGraph is an Abidjan mobility project that brings together a searchable road map, route planning, traffic-speed forecasting, and image-based road observation. The Streamlit app is the interactive map and route-planning interface. A separate FastAPI service exposes routing and telemetry endpoints. The vision observer analyzes a frame; its output is not an automatic driving command.
 
-- Checkpoint: `models/vision/road_surface_v2.pt`
-- Labels: one class, `pothole_damage`
-- Training data: `Ryukijano/Pothole-detection-Yolov8` on Hugging Face Datasets
-- Training entry point: `scripts/train_vision_v2.py`
-- Training summary: `docs/vision_training.md`
+> **Current scope:** the Streamlit app plans routes on a local Abidjan road graph. It does not continuously track a vehicle or guarantee live traffic conditions. Browser geolocation is used only when the driver chooses the map's location control.
 
-## Install and train
+## Contents
 
-Install the full development and training dependencies in `requirements-full.txt`, then run:
+- [What PulseGraph does](#what-pulsegraph-does)
+- [System layout](#system-layout)
+- [Models and data](#models-and-data)
+- [Run the Streamlit map](#run-the-streamlit-map)
+- [Use the vision observer](#use-the-vision-observer)
+- [Run the API](#run-the-api)
+- [Train the models](#train-the-models)
+- [API reference](#api-reference)
+- [Repository map](#repository-map)
+- [Validation and limitations](#validation-and-limitations)
+- [Deployment](#deployment)
+- [Licensing and data attribution](#licensing-and-data-attribution)
+
+## What PulseGraph does
+
+### Route planning and map search
+
+The Streamlit interface displays a full-screen Folium map centered on Abidjan. The searchable panel accepts known places, named roads, and named intersections from the local graph. It can calculate route alternatives, show route instructions, let the user choose a vehicle and weather profile, and ask the browser to center the map on the current position.
+
+The route planner uses a directed road graph, time-dependent edge costs, route-risk penalties, and user-selected constraints. It can account for vehicle profile, departure hour, weather scenario, toll avoidance, road-condition preferences, and supplied hazard penalties. The browser map uses external map tiles, so a network connection is required to render the basemap.
+
+### Traffic-speed forecasting
+
+`PulseSTGCN` is a spatio-temporal graph convolutional network that predicts speed sequences from a historical speed window and graph adjacency. The checked-in model and traffic tensor are based on METR-LA, not on traffic sensors collected in Abidjan. The route code converts model output into broad speed multipliers; it is not a street-by-street live traffic feed. When the required model files are unavailable, the routing module has a time-of-day heuristic fallback.
+
+### Road observation from images
+
+`PulseRoadObserver` combines three signals:
+
+1. `road_surface_v2.pt`, a fine-tuned YOLO11s checkpoint for the single class `pothole_damage`.
+2. `yolo11n.pt`, a general COCO detector used for people, bicycles, cars, motorcycles, buses, and trucks.
+3. An OpenCV color heuristic that emits `water_candidate` boxes for some image regions. This is not a learned flood detector.
+
+The output contains detections, counts, bounding boxes, confidence values when available, evidence labels, and an annotated RGB image. The observer marks pothole or water candidates for review and sets `route_change_allowed` to `False`. A single image does not establish GPS, physical size, depth, lane, object motion, or a safe maneuver.
+
+## System layout
+
+```mermaid
+flowchart LR
+    UI[Streamlit map and search] --> ROUTE[Time-dependent route planner]
+    GRAPH[Abidjan road graph] --> ROUTE
+    STG[PulseSTGCN speed forecast] --> ROUTE
+    HAZ[Hazards and telemetry] --> ROUTE
+    IMG[Road image] --> OBS[PulseRoadObserver]
+    SURF[Fine-tuned pothole detector] --> OBS
+    COCO[COCO traffic detector] --> OBS
+    HSV[Water-candidate color heuristic] --> OBS
+    OBS --> REVIEW[Human review]
+    API[FastAPI endpoints] --> ROUTE
+```
+
+The vision observer and route planner are separate modules. The current Streamlit app imports the route planner; it does not load the YOLO checkpoints or accept road images.
+
+## Models and data
+
+| Asset | Role | Notes |
+| --- | --- | --- |
+| `models/vision/road_surface_v2.pt` | Detect candidate pothole damage | YOLO11s; one trained class, `pothole_damage` |
+| `yolo11n.pt` | Detect common traffic objects | Generic COCO classes; not fine-tuned for Abidjan |
+| `models/pulse_stgcn.pt` | Forecast traffic speeds | STGCN; trained using the METR-LA tensor |
+| `data/interim/abidjan_strongly_connected.graphml` | Routing and map search | Local directed Abidjan road graph, about 76 MiB |
+| `data/raw/metr_la.npz` | STGCN input data | METR-LA speed and adjacency arrays |
+| `data/processed/scaler_stats.json` | STGCN normalization | Used to normalize and denormalize speed data |
+| `data/processed/centrality_report.json` | Route-risk features | Precomputed graph centrality values |
+
+The road-observer weights are published at [Ephrem-dev01/pulsegraph-road-surface-v2](https://huggingface.co/Ephrem-dev01/pulsegraph-road-surface-v2). The model card there documents the two vision checkpoints, training split, validation metrics, source attribution, and inference limits.
+
+The graph file is required at the path shown above. Do not remove it from a deployment unless the app is changed to download or provision the graph another way. A cold start loads the graph and builds search and routing indexes in memory.
+
+## Run the Streamlit map
+
+Use Python 3.10 or later. Python 3.12 is a practical target for Streamlit Community Cloud. On Linux, create a virtual environment and install only the app runtime requirements:
 
 ```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+Start Streamlit with CPU-friendly thread settings:
+
+```bash
+PULSEGRAPH_VISION_DEVICE=cpu \
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+nice -n 10 python -m streamlit run app.py --server.address 127.0.0.1
+```
+
+Open `http://127.0.0.1:8501`. The route panel can be collapsed. Search includes the curated Abidjan place directory and named roads and intersections extracted from the graph. Location centering requires browser permission and a secure context such as HTTPS when accessed remotely.
+
+The app does not require API keys. It relies on the checked-in graph and traffic assets and on browser access to the map tile provider.
+
+## Use the vision observer
+
+Install the complete inference and development dependencies:
+
+```bash
+python -m pip install -r requirements-full.txt
+```
+
+Download the public model files from Hugging Face and place them at the paths expected by the observer:
+
+```python
+from pathlib import Path
+import shutil
+
+from huggingface_hub import snapshot_download
+
+repo = Path(snapshot_download(
+    repo_id="Ephrem-dev01/pulsegraph-road-surface-v2",
+    repo_type="model",
+))
+Path("models/vision").mkdir(parents=True, exist_ok=True)
+shutil.copy2(repo / "road_surface_v2.pt", "models/vision/road_surface_v2.pt")
+shutil.copy2(repo / "yolo11n.pt", "yolo11n.pt")
+```
+
+Run frame analysis:
+
+```python
+import sys
+sys.path.insert(0, "src")
+
+from pulsegraph.vision.road_observer import PulseRoadObserver
+
+observer = PulseRoadObserver()  # CPU by default
+result = observer.analyze_frame("road-image.jpg", conf_thresh=0.45)
+
+print(result["counts"])
+for detection in result["detections"]:
+    print(detection["class"], detection["bbox"], detection["confidence"])
+```
+
+The result also includes `annotated_rgb`, `pothole_max_confidence`, `surface_model_available`, `review_required`, and `route_change_allowed`. The traffic checkpoint is needed even when only reviewing pothole detections because `PulseRoadObserver` loads both models during initialization. Inference defaults to CPU. Set `PULSEGRAPH_VISION_DEVICE=0` only when CUDA use is intentional.
+
+To associate a confirmed observation with the graph, use `PulseRoadObserver.match_observation_to_edge(...)` with the Abidjan graph and a supplied latitude and longitude. The function rejects a point more than 100 m from a graph node. It does not infer GPS from the image.
+
+## Run the API
+
+Install the complete dependencies and expose `src` on `PYTHONPATH`:
+
+```bash
+python -m pip install -r requirements-full.txt
+PYTHONPATH=src OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  nice -n 10 python -m uvicorn app.api.main:app --host 127.0.0.1 --port 8000
+```
+
+Open `http://127.0.0.1:8000/docs` for the generated OpenAPI interface. The API loads and indexes the road graph when its module starts. Its hazard store is a local JSON file. The current API has permissive CORS and no authentication; secure those components and persistence before exposing it to public traffic.
+
+## Train the models
+
+### Road-surface detector
+
+The training script downloads `Ryukijano/Pothole-detection-Yolov8`, remaps its labels to `pothole_damage`, starts from `yolo11s.pt`, trains at 640-pixel input size, and writes the best checkpoint to `models/vision/road_surface_v2.pt`:
+
+```bash
+python -m pip install -r requirements-full.txt
 python scripts/train_vision_v2.py
 ```
 
-The script downloads the dataset and YOLO11s starting weights when they are not cached. It uses CUDA when available, disables AMP for stable loss values, and writes the best checkpoint to `models/vision/road_surface_v2.pt`. On the NVIDIA T500, Ultralytics reduces the batch from 8 to 4 to fit in memory.
+Training can use CUDA if PyTorch detects a GPU and consumes substantially more power and memory than inference. Keep the machine connected to power and adjust `batch` for available GPU memory before running on a constrained device. The command trains the vision model; it is separate from starting Streamlit.
 
-## Inference
+### Traffic-speed model
 
-```python
-from pulsegraph.vision.road_observer import PulseRoadObserver
-
-observer = PulseRoadObserver()
-result = observer.analyze_frame("path/to/road-image.jpg")
-```
-
-Inference defaults to CPU to avoid unnecessary GPU and battery use. Set `PULSEGRAPH_VISION_DEVICE=0` to opt into CUDA explicitly. The observer expects `yolo11n.pt` in the repository root and uses the fine-tuned checkpoint above when available.
-
-## Streamlit demo
-
-For the Streamlit-only runtime, install `requirements.txt`. Deployment steps and model publication notes are in [`docs/deployment.md`](docs/deployment.md).
+Train the STGCN and refresh `models/training_metrics.json` with:
 
 ```bash
-PULSEGRAPH_VISION_DEVICE=cpu OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  nice -n 10 python -m streamlit run app.py --server.address 127.0.0.1
+python -m pip install -r requirements-full.txt
+PYTHONPATH=src OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  nice -n 10 python -m pulsegraph.models.train
 ```
 
-Open `http://127.0.0.1:8501`. The route map fills the screen, with a floating search panel for departure, destination, and route choices. The panel can be collapsed. Search covers the curated Abidjan directory and named roads and intersections in the local graph. It offers up to three distinct route options when available. The map's location control asks the browser to center on the device; browser location permission and a secure context are required. This is planned-route guidance only and does not track movement continuously.
+The checked-in metrics report test-set MAE of 1.248 km/h at 15 minutes, 1.247 km/h at 30 minutes, and 1.258 km/h at 60 minutes. These values are for the METR-LA test set, not Abidjan. See `models/training_metrics.json` for RMSE, MAPE, and validation history.
 
-## Repository contents
+## API reference
 
-- `src/pulsegraph/vision/`: image inference and road observation
-- `src/pulsegraph/routing/`: map matching and graph telemetry used by the observer
-- `scripts/`: dataset preparation and training entry points
-- `models/vision/`: model checkpoints
-- `docs/vision_training.md`: training notes and metrics
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/health` | Graph counts and in-memory telemetry counts |
+| `GET /api/landmarks` | Landmark, vehicle, weather, and hazard configuration |
+| `GET /api/places/search?q=...` | Search the curated Abidjan place directory |
+| `POST /api/route` | Calculate a route, optional multi-stop trip, and turn instructions |
+| `POST /api/navigation/step` | Evaluate a navigation step and reroute when appropriate |
+| `POST /api/drive/tick` | Process a driver GPS/speed/heading tick |
+| `POST /api/report-hazard` | Add a reported hazard to the local hazard store |
+| `DELETE /api/hazards` | Clear local hazards and in-memory telemetry |
+| `GET /api/weather/live` | Request the configured weather helper |
+| `POST /api/telemetry/sync-external` | Attempt external corridor traffic synchronization |
+| `POST /api/telemetry/simulate-rush` | Inject a synthetic congestion scenario for development |
+
+For exact request schemas, use `/docs`. External live data depends on working provider configuration and network access; the presence of an endpoint alone does not guarantee fresh observations.
+
+## Repository map
+
+```text
+app.py                         Streamlit map and route planner UI
+app/api/main.py                FastAPI application
+src/pulsegraph/routing/        Graph routing, search, hazards, and navigation
+src/pulsegraph/models/         PulseSTGCN model and training code
+src/pulsegraph/vision/         PulseRoadObserver image-analysis pipeline
+src/pulsegraph/data/           Graph and traffic data loaders/fusion helpers
+scripts/                       Dataset preparation and training entry points
+data/interim/                  Routing graph used by the applications
+data/raw/                      Source graph and traffic dataset files
+data/processed/                Centrality, scaler, and generated reports
+models/                        STGCN and vision checkpoints
+docs/                          Training and deployment notes
+tests/                         Routing, graph math, realtime, and API tests
+```
+
+## Validation and limitations
+
+The current vision training record reports these validation results for its 100-image validation split:
+
+| Metric | Value |
+| --- | ---: |
+| Precision | 0.512 |
+| Recall | 0.465 |
+| mAP50 | 0.453 |
+| mAP50–95 | 0.213 |
+
+These are the logged results from `runs/vision/pulsegraph_surface_v2/results.csv`, with the selected checkpoint at epoch 35. They are not a field benchmark and do not prove performance on Abidjan road conditions. Review detections before creating a hazard report.
+
+Important limits:
+
+- Road graph coverage and names depend on the checked-in OpenStreetMap-derived snapshot.
+- Traffic model training data is METR-LA; the project does not contain a calibrated Abidjan sensor network in this repository.
+- The vision detector has one custom road-surface class. The COCO detector is generic, and the water candidate uses a color heuristic.
+- The Streamlit experience plans a route; it is not a continuously updated navigation system.
+- Route estimates and hazard penalties are decision-support outputs, not guarantees of ETA, road safety, or vehicle behavior.
+- No detection should directly control steering, braking, or an automatic vehicle maneuver.
+
+Run the test suite in a development environment with:
+
+```bash
+python -m pip install -r requirements-dev.txt
+pytest -q
+```
+
+## Deployment
+
+The Streamlit Community Cloud entry point is `app.py`; `requirements.txt` is the app-only runtime manifest. The current app needs the graph and traffic data assets from this repository. Deployment instructions and the separate Hugging Face model details are in [`docs/deployment.md`](docs/deployment.md).
+
+The vision weights are hosted separately on Hugging Face. The Streamlit navigation page does not download or run them. Hugging Face's Streamlit-specific Spaces SDK is deprecated; use Streamlit Community Cloud for the GitHub-connected app or Docker if creating an HF Space.
+
+## Licensing and data attribution
+
+YOLO11-based code and trained weights are described under AGPL-3.0 in the model card, subject to any applicable Ultralytics Enterprise agreement. The dataset export's `README.dataset.txt` attributes its images to the Roboflow Universe project `project-ssayl/potholes-detection-d4rma` under CC BY 4.0; retain that attribution. The Hugging Face dataset repository also declares `openrail` metadata, so preserve both source records when redistributing the trained model. See the [vision model card](https://huggingface.co/Ephrem-dev01/pulsegraph-road-surface-v2) and [`docs/vision_training.md`](docs/vision_training.md).
