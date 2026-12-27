@@ -1,13 +1,10 @@
 import osmnx as ox
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, Response
-from pulsegraph.voice.kora_tts import synthesize_navigation_voice
 from pydantic import BaseModel, Field
 
 import json
-from pulsegraph.config import INTERIM_GRAPH_PATH, PROJECT_ROOT, PROCESSED_DIR
+from pulsegraph.config import INTERIM_GRAPH_PATH, PROCESSED_DIR
 from pulsegraph.routing.dynamic_astar import snap_gps_to_directed_node, precompute_graph_intelligence
 from pulsegraph.routing.spatial_index import get_graph_kdtree
 from pulsegraph.routing.abidjan_places import search_abidjan_places
@@ -250,23 +247,6 @@ def navigation_step(req: NavigationStepRequest):
 
 
 
-class VoiceRequest(BaseModel):
-    text: str
-    voice_id: str = "kora-fr-west-africa"
-
-
-@app.post("/api/voice/speak")
-async def speak_instruction(req: VoiceRequest):
-    res = await synthesize_navigation_voice(text=req.text, voice_id=req.voice_id)
-    if res["audio_bytes"]:
-        return Response(
-            content=res["audio_bytes"],
-            media_type=res["content_type"],
-            headers={"X-Voice-Provider": res["provider"]},
-        )
-    return {"provider": res["provider"], "text": res["fallback_text"]}
-
-
 class DriverTickRequest(BaseModel):
     current_lat: float
     current_lon: float
@@ -324,14 +304,6 @@ def simulate_abidjan_rush(intensity: str = "heavy"):
     count = inject_abidjan_rush_simulation(G_ABIDJAN, intensity=intensity)
     return {"status": "simulated", "corridors_congested": count, "intensity": intensity}
 
-PWA_DIR = PROJECT_ROOT / "app" / "pwa"
-if PWA_DIR.exists():
-    app.mount("/static", StaticFiles(directory=str(PWA_DIR)), name="static")
-
-
 @app.get("/")
-def serve_pwa():
-    index_file = PWA_DIR / "index.html"
-    if index_file.exists():
-        return FileResponse(str(index_file))
+def root():
     return {"message": "PulseGraph API active."}

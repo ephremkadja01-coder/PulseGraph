@@ -41,15 +41,3 @@ def test_abidjan_realtime_route_and_hazard_reroute():
     assert len(body["route_coords"]) >= 2
     assert len(body["turn_by_turn"]) >= 1
     assert latency_ms < 1800.0  # Doit repondre en moins de 500 ms
-
-
-def test_voice_phonetics_and_speak_endpoint():
-    res = client.post(
-        "/api/voice/speak",
-        json={"text": "Dans 350 m, prenez le 4ᵉ pont puis continuez 2.4 km sur la VGE."},
-    )
-    assert res.status_code == 200
-    spoken = res.json()["text"]
-    assert "350 mètres" in spoken
-    assert "quatrième pont" in spoken
-    assert "Boulevard Valéry Giscard d'Estaing" in spoken
