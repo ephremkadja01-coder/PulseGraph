@@ -3,5 +3,12 @@ headless = true
 enableCORS = true
 enableXsrfProtection = true
 
+[theme]
+primaryColor = "#1769ff"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f4f7fb"
+textColor = "#14202b"
+font = "sans serif"
+
 [browser]
 gatherUsageStats = false
