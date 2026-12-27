@@ -9,16 +9,18 @@ tags:
   - abidjan
 ---
 
-# PulseGraph Road Observer
+# PulseGraph Road Observer — Vision Components
 
 [![Object detection](https://img.shields.io/badge/Task-Object%20Detection-5B5BD6)](https://huggingface.co/tasks/object-detection)
 [![YOLO11](https://img.shields.io/badge/Architecture-YOLO11-111827)](https://www.ultralytics.com/)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![Source code](https://img.shields.io/badge/Source-PulseGraph-181717?logo=github)](https://github.com/ephremkadja01-coder/PulseGraph)
 
-PulseGraph Road Observer is the image-analysis part of PulseGraph, a wider Abidjan mobility project. The observer combines a custom road-damage detector, a general traffic-object detector, and an image heuristic for possible water-like regions. It returns evidence for review: boxes, labels, confidence where the model provides it, counts, and an annotated image.
+PulseGraph's main product goal is a reusable route-optimization component that combines road graphs and computer-vision observations to help applications avoid delays and road hazards. This Hugging Face repository currently supplies the vision checkpoints used by one part of that system: it is not yet the complete graph-and-vision routing model.
 
-The model page documents the complete observer's image capabilities. The routing graph, traffic-speed model, Streamlit map, and FastAPI service live in the linked PulseGraph source repository; they are not functions encoded in the pothole checkpoint.
+The observer combines a custom road-damage detector, a general traffic-object detector, and an image heuristic for possible water-like regions. It returns evidence for review: boxes, labels, confidence where the model provides it, counts, and an annotated image.
+
+The routing graph, traffic-speed model, Streamlit map, and FastAPI service live in the linked PulseGraph source repository; they are not functions encoded in either vision checkpoint. At present, the Streamlit app does not load these vision weights, and image detections are not fused into route costs. The observer cannot infer GPS or physical distance from an unlocated still image.
 
 ## Model files
 
@@ -121,7 +123,9 @@ These are validation results for this split, not an independent field benchmark.
 
 ## Intended use
 
-The observer can help review road images for candidate pothole damage and common traffic objects, then support a wider road-awareness workflow. A human or separately validated process must confirm detections before recording a hazard. The wider PulseGraph project includes an Abidjan route graph and route planner, but the image output alone does not issue a route change.
+The observer can help review road images for candidate pothole damage and common traffic objects. It is intended to become one input to a wider route-awareness workflow after an observation has been timestamped, located, matched to a directed road segment, and validated. A human or separately validated process must confirm detections before recording a hazard. The image output alone does not issue a route change.
+
+For developers embedding PulseGraph, this repository provides checkpoints and the source project provides the current Python observer. It does not yet provide a single installable graph-plus-vision package with a stable `plan_route(...)` interface. That reusable integration remains a project milestone.
 
 ## Limitations and safety
 

@@ -5,13 +5,17 @@
 [![Hugging Face](https://img.shields.io/badge/🤗_Hugging_Face-Road_Observer-FFD21E)](https://huggingface.co/Ephrem-dev01/pulsegraph-road-surface-v2)
 [![Last commit](https://img.shields.io/github/last-commit/ephremkadja01-coder/PulseGraph?logo=github)](https://github.com/ephremkadja01-coder/PulseGraph/commits/main)
 
-PulseGraph is an Abidjan mobility project that brings together a searchable road map, route planning, traffic-speed forecasting, and image-based road observation. The Streamlit app is the interactive map and route-planning interface. A separate FastAPI service exposes routing and telemetry endpoints. The vision observer analyzes a frame; its output is not an automatic driving command.
+PulseGraph's main objective is a reusable machine-learning route-optimization component that combines road-graph algorithms with computer-vision observations to help applications choose routes that are less exposed to delay and road hazards. A developer should be able to integrate the routing component into their own product through a stable Python API or service API.
+
+The Streamlit map is a demonstration interface for that work; it is not the product's core. The current repository contains graph routing, a traffic-speed model, and a separate image observer, but the end-to-end connection from a camera observation to a learned edge-delay estimate and a changed route is still under development. This README separates the target system from what the code currently does.
 
 > **Current scope:** the Streamlit app plans routes on a local Abidjan road graph. It does not continuously track a vehicle or guarantee live traffic conditions. Browser geolocation is used only when the driver chooses the map's location control.
 
 ## Contents
 
 - [What PulseGraph does](#what-pulsegraph-does)
+- [Core objective and current status](#core-objective-and-current-status)
+- [Route intelligence architecture](docs/route_intelligence_architecture.md)
 - [System layout](#system-layout)
 - [Models and data](#models-and-data)
 - [Run the Streamlit map](#run-the-streamlit-map)
@@ -24,7 +28,38 @@ PulseGraph is an Abidjan mobility project that brings together a searchable road
 - [Deployment](#deployment)
 - [Licensing and data attribution](#licensing-and-data-attribution)
 
-## What PulseGraph does
+## Core objective and current status
+
+The intended product takes a directed road graph, a trip request, and time-stamped observations, then returns route alternatives with estimated duration and clear reasons for the selected route. Vision should add useful road evidence to the graph; graph search should use that evidence only after it has been associated with a specific road segment and its freshness and confidence have been considered.
+
+| Capability | Current repository state | Target for the reusable product |
+| --- | --- | --- |
+| Graph route search | Implemented with time-dependent A* and route-risk costs | Stable callable interface with documented graph and cost schemas |
+| Computer vision | Image observer detects one custom road-damage class plus generic COCO road users | Convert timestamped, geolocated detections into validated road-segment observations |
+| Traffic prediction | STGCN checkpoint trained with METR-LA data; route code uses broad speed multipliers | Train and evaluate an edge-level delay/ETA model on representative Abidjan trip data |
+| Vision and graph fusion | The observer and router are separate; the Streamlit app does not load YOLO | Feed confidence-weighted, fresh, map-matched observations into route costs |
+| Integration by other developers | FastAPI routes and Python modules exist | Publish a versioned package/API contract and integration examples |
+| User interface | Streamlit route-planning demo | Keep as a reference client for the reusable route service |
+
+The current public Hugging Face repository contains the vision checkpoints only. It is a component of PulseGraph, not yet the complete graph-and-vision route-optimization model. The current code does not derive GPS or distance from an image, and a detected pothole does not automatically change a route.
+
+### Intended developer-facing contract
+
+The final integration should accept a graph, trip context, and optional observations in a documented shape, and return ranked route alternatives plus an explanation:
+
+```python
+result = router.plan_route(
+    graph=road_graph,
+    origin={"lat": 5.3265, "lon": -4.0205},
+    destination={"lat": 5.3496, "lon": -3.9786},
+    departure_time="2026-12-27T17:00:00+00:00",
+    observations=road_observations,
+)
+```
+
+Each vision observation needs trustworthy capture time and location, and ideally camera heading or a device-to-road projection. The integration should map it to a directed road edge, expire stale reports, combine corroborating reports, and then adjust an estimated edge cost. A box in an unlocated still image cannot safely identify which road to penalize.
+
+## What PulseGraph does today
 
 ### Route planning and map search
 
