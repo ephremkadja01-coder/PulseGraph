@@ -12,7 +12,7 @@ PulseGraph Vision detects potholes and road damage in Abidjan imagery. The train
 
 ## Install and train
 
-Install the dependencies in `requirements.txt`, then run:
+Install the full development and training dependencies in `requirements-full.txt`, then run:
 
 ```bash
 python scripts/train_vision_v2.py
@@ -32,6 +32,8 @@ result = observer.analyze_frame("path/to/road-image.jpg")
 Inference defaults to CPU to avoid unnecessary GPU and battery use. Set `PULSEGRAPH_VISION_DEVICE=0` to opt into CUDA explicitly. The observer expects `yolo11n.pt` in the repository root and uses the fine-tuned checkpoint above when available.
 
 ## Streamlit demo
+
+For the Streamlit-only runtime, install `requirements.txt`. Deployment steps and model publication notes are in [`docs/deployment.md`](docs/deployment.md).
 
 ```bash
 PULSEGRAPH_VISION_DEVICE=cpu OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
