@@ -5,7 +5,7 @@ from pulsegraph.routing.dynamic_astar import (
     evaluate_fixed_path_under_real_traffic,
 )
 from pulsegraph.routing.context_engine import (
-    predict_speed_multipliers_from_stgcn,
+    predict_abidjan_speed_multipliers,
     estimate_fuel_and_cost,
 )
 
@@ -144,7 +144,7 @@ def optimize_multi_drop_delivery(
     hazard_penalties: dict[tuple[int, int], float] | None = None,
 ) -> dict:
     if speed_multipliers is None:
-        speed_multipliers = predict_speed_multipliers_from_stgcn(departure_hour=departure_hour, weather=weather)
+        speed_multipliers = predict_abidjan_speed_multipliers(departure_hour=departure_hour, weather=weather)
 
     reachable = [
         t
@@ -218,7 +218,7 @@ def optimize_multi_drop_delivery(
     toll_cost_fcfa, tolls_crossed = compute_toll_cost_fcfa(G, sim_optimal["full_path"], vehicle_type)
 
     later_hour = (departure_hour + 1) % 24
-    later_mult = predict_speed_multipliers_from_stgcn(departure_hour=later_hour, weather=weather)
+    later_mult = predict_abidjan_speed_multipliers(departure_hour=later_hour, weather=weather)
     sim_later = _simulate_sequence(
         G, best_order, later_mult, blocked_edges, risk_aversion=0.25,
         service_time_min=service_time_min, avoid_tolls=avoid_tolls, avoid_bad_roads=avoid_bad_roads,

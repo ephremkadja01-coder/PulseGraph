@@ -15,7 +15,7 @@ from typing import Callable, Mapping, Sequence
 
 import networkx as nx
 
-from pulsegraph.routing.context_engine import predict_speed_multipliers_from_stgcn
+from pulsegraph.routing.context_engine import predict_abidjan_speed_multipliers
 from pulsegraph.routing.dynamic_astar import snap_gps_to_directed_node, time_dependent_astar
 from pulsegraph.routing.spatial_index import nearest_directed_edge_fast
 
@@ -190,7 +190,7 @@ class PulseGraphRouter:
         if not 0.0 <= max_vision_penalty <= 2.0:
             raise ValueError("max_vision_penalty doit être compris entre 0 et 2.")
         self.graph = graph
-        self.speed_predictor = speed_predictor or predict_speed_multipliers_from_stgcn
+        self.speed_predictor = speed_predictor or predict_abidjan_speed_multipliers
         self.max_snap_distance_m = float(max_snap_distance_m)
         self.observation_half_life_sec = float(observation_half_life_sec)
         self.max_vision_penalty = float(max_vision_penalty)

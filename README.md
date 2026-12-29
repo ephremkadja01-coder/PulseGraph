@@ -18,6 +18,7 @@ The Streamlit map is a demonstration interface for that work; it is not the prod
 - [Route intelligence architecture](docs/route_intelligence_architecture.md)
 - [System layout](#system-layout)
 - [Models and data](#models-and-data)
+- [Abidjan traffic data pipeline](docs/abidjan_traffic_data.md)
 - [Run the Streamlit map](#run-the-streamlit-map)
 - [Use the vision observer](#use-the-vision-observer)
 - [Run the API](#run-the-api)
@@ -36,7 +37,7 @@ The intended product takes a directed road graph, a trip request, and time-stamp
 | --- | --- | --- |
 | Graph route search | Implemented with time-dependent A* and route-risk costs | Stable callable interface with documented graph and cost schemas |
 | Computer vision | Image observer detects one custom road-damage class plus generic COCO road users | Convert timestamped, geolocated detections into validated road-segment observations |
-| Traffic prediction | STGCN checkpoint trained with METR-LA data; route code uses broad speed multipliers | Train and evaluate an edge-level delay/ETA model on representative Abidjan trip data |
+| Traffic prediction | Abidjan GTFS route exposure is mapped to local road edges; local TomTom probe collection and a guarded T500 training pipeline are ready. No Abidjan speed model is trained yet because no local speed history/key is available. | Validate corridor and edge ETA forecasts on continuously collected Abidjan traffic data |
 | Vision and graph fusion | `PulseGraphRouter.plan_routes(...)` and `POST /api/route/vision-aware` accept timestamped, geolocated observations and use them as confidence- and age-weighted edge penalties | Replace the current generic penalty with a calibrated edge-delay model and publish its evaluation |
 | Integration by other developers | An in-tree Python façade and FastAPI endpoint exist | Publish a versioned standalone package, stable schemas, and integration examples |
 | User interface | Streamlit route-planning demo | Keep as a reference client for the reusable route service |
@@ -83,7 +84,7 @@ The route planner uses a directed road graph, time-dependent edge costs, route-r
 
 ### Traffic-speed forecasting
 
-`PulseSTGCN` is a spatio-temporal graph convolutional network that predicts speed sequences from a historical speed window and graph adjacency. The checked-in model and traffic tensor are based on METR-LA, not on traffic sensors collected in Abidjan. The route code converts model output into broad speed multipliers; it is not a street-by-street live traffic feed. When the required model files are unavailable, the routing module has a time-of-day heuristic fallback.
+The old `models/pulse_stgcn.pt` and `data/raw/metr_la.npz` were trained on Los Angeles sensors and are deliberately excluded from Abidjan route inference. The current route prior combines hour-of-day and weather heuristics with local road structure and a bounded exposure feature derived from the 2021 Abidjan GTFS. That GTFS includes mapped gbaka and woro-woro routes and stops, but it is not a speed or congestion label. TomTom probes can be collected into `data/raw/abidjan_traffic_probes.csv` when `TOMTOM_API_KEY` is configured and `/api/telemetry/sync-external` is called. A Quadro T500 training script refuses CPU fallback and refuses to train until at least 14 days of complete local observations exist. The route layer still needs a calibrated Abidjan model and an automated probe collection schedule before it can claim live prediction.
 
 ### Road observation from images
 
@@ -101,7 +102,7 @@ The output contains detections, counts, bounding boxes, confidence values when a
 flowchart LR
     UI[Streamlit map and search] --> ROUTE[Time-dependent route planner]
     GRAPH[Abidjan road graph] --> ROUTE
-    STG[PulseSTGCN speed forecast] --> ROUTE
+    CONTEXT[Hour, weather, Abidjan transit exposure] --> ROUTE
     HAZ[Hazards and telemetry] --> ROUTE
     IMG[Road image] --> OBS[PulseRoadObserver]
     SURF[Fine-tuned pothole detector] --> OBS
@@ -122,6 +123,9 @@ The vision observer and route planner are separate modules. The current Streamli
 | `models/pulse_stgcn.pt` | Forecast traffic speeds | STGCN; trained using the METR-LA tensor |
 | `data/interim/abidjan_strongly_connected.graphml` | Routing and map search | Local directed Abidjan road graph, about 76 MiB |
 | `data/raw/metr_la.npz` | STGCN input data | METR-LA speed and adjacency arrays |
+| `data/raw/abidjan_transport/abidjan_gtfs_2021.zip` | Local transport structure | 2021 GTFS with formal and informal lines, stops, routes and schedules; ODbL 1.0 |
+| `data/processed/abidjan_transit_edge_features.json` | Abidjan route context | 8,067 directed road edges with mapped informal-route and stop exposure |
+| `data/raw/abidjan_traffic_probes.csv` | Future local traffic training data | Created by TomTom sync; currently absent until a key and collection are configured |
 | `data/processed/scaler_stats.json` | STGCN normalization | Used to normalize and denormalize speed data |
 | `data/processed/centrality_report.json` | Route-risk features | Precomputed graph centrality values |
 
@@ -271,7 +275,14 @@ PYTHONPATH=src OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   nice -n 10 python -m pulsegraph.models.train
 ```
 
-The checked-in metrics report test-set MAE of 1.248 km/h at 15 minutes, 1.247 km/h at 30 minutes, and 1.258 km/h at 60 minutes. These values are for the METR-LA test set, not Abidjan. See `models/training_metrics.json` for RMSE, MAPE, and validation history.
+The checked-in metrics report test-set MAE of about 1.25 km/h, but those values are for METR-LA and must not be interpreted as Abidjan performance. Start FastAPI with `TOMTOM_API_KEY` set and collect local samples before using the Abidjan training entry point, which requires a CUDA-visible Quadro T500:
+
+```bash
+.venv/bin/python scripts/collect_abidjan_traffic.py --interval-minutes 15
+python scripts/train_abidjan_traffic.py --epochs 50 --batch-size 8 --max-temp-c 78
+```
+
+The training script stops if AC power, CUDA/T500, at least 14 days of complete 15-minute probe bins, or an adequate temperature margin is missing. It compares test MAE with persistence and writes a separate Abidjan checkpoint and report under `models/abidjan_traffic/`. See [the Abidjan data pipeline](docs/abidjan_traffic_data.md) for source and coverage limits.
 
 ## API reference
 
@@ -326,7 +337,7 @@ These are the logged results from `runs/vision/pulsegraph_surface_v2/results.csv
 Important limits:
 
 - Road graph coverage and names depend on the checked-in OpenStreetMap-derived snapshot.
-- Traffic model training data is METR-LA; the project does not contain a calibrated Abidjan sensor network in this repository.
+- The only measured traffic checkpoint is METR-LA and is not used for Abidjan. Current Abidjan route speed estimates remain heuristic until the local probe collector accumulates enough observations to train and validate a separate model.
 - The vision detector has one custom road-surface class. The COCO detector is generic, and the water candidate uses a color heuristic.
 - The Streamlit experience plans a route; it is not a continuously updated navigation system.
 - Route estimates and hazard penalties are decision-support outputs, not guarantees of ETA, road safety, or vehicle behavior.

@@ -16,7 +16,7 @@ from pulsegraph.data.live_traffic_fusion import (
 )
 from pulsegraph.routing.vrp_optimizer import optimize_multi_drop_delivery
 from pulsegraph.routing.vision_route_optimizer import PulseGraphRouter
-from pulsegraph.routing.context_engine import ABIDJAN_LANDMARKS, VEHICLE_PROFILES, WEATHER_PROFILES, predict_speed_multipliers_from_stgcn
+from pulsegraph.routing.context_engine import ABIDJAN_LANDMARKS, VEHICLE_PROFILES, WEATHER_PROFILES, predict_abidjan_speed_multipliers
 from pulsegraph.routing.realtime_tracker import (
     LIVE_TELEMETRY_STORE,
     get_live_telemetry_penalties,
@@ -36,8 +36,8 @@ app.add_middleware(
 print("Chargement et indexation du graphe routier d'Abidjan...")
 G_ABIDJAN = precompute_graph_intelligence(ox.load_graphml(INTERIM_GRAPH_PATH))
 get_graph_kdtree(G_ABIDJAN)
-predict_speed_multipliers_from_stgcn(18, "heavy_rain")
-predict_speed_multipliers_from_stgcn(19, "heavy_rain")
+predict_abidjan_speed_multipliers(18, "heavy_rain")
+predict_abidjan_speed_multipliers(19, "heavy_rain")
 print(f"Graphe pret : {G_ABIDJAN.number_of_nodes()} noeuds, {G_ABIDJAN.number_of_edges()} aretes.")
 PULSE_GRAPH_ROUTER = PulseGraphRouter(G_ABIDJAN)
 

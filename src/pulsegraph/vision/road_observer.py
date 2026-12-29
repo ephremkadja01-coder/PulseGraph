@@ -6,7 +6,8 @@ import networkx as nx
 import numpy as np
 from ultralytics import YOLO
 
-SURFACE_WEIGHTS = Path("models/vision/road_surface_v2.pt")
+SURFACE_WEIGHTS = Path("models/vision/road_surface_v3.pt")
+SURFACE_V2_WEIGHTS = Path("models/vision/road_surface_v2.pt")
 FALLBACK_WEIGHTS = Path("models/vision/best.pt")
 TRAFFIC_WEIGHTS = Path("yolo11n.pt")
 INFERENCE_DEVICE = os.getenv("PULSEGRAPH_VISION_DEVICE", "cpu")
@@ -24,6 +25,7 @@ COCO_TO_ABIDJAN = {
 
 CLASS_COLORS = {
     "pothole": (0, 69, 255),
+    "manhole": (180, 120, 255),
     "water_candidate": (255, 120, 0),
     "person": (50, 50, 255),
     "bicycle": (80, 220, 100),
@@ -39,7 +41,7 @@ class PulseRoadObserver:
 
     def __init__(self) -> None:
         surface_path = next(
-            (path for path in (SURFACE_WEIGHTS, FALLBACK_WEIGHTS) if path.is_file()),
+            (path for path in (SURFACE_WEIGHTS, SURFACE_V2_WEIGHTS, FALLBACK_WEIGHTS) if path.is_file()),
             None,
         )
         if not TRAFFIC_WEIGHTS.is_file():
@@ -96,6 +98,7 @@ class PulseRoadObserver:
         detections: list[dict] = []
         counts = {
             "pothole": 0,
+            "manhole": 0,
             "water_candidate": 0,
             "person": 0,
             "bicycle": 0,
@@ -113,17 +116,30 @@ class PulseRoadObserver:
                 verbose=False,
             )[0]
             for box in result.boxes:
+                class_id = int(box.cls[0])
+                names = self.surface_model.names
+                if isinstance(names, dict):
+                    model_class = str(names.get(class_id, "")).casefold()
+                else:
+                    model_class = str(names[class_id]).casefold() if class_id < len(names) else ""
+                if model_class in {"manhole", "manhole_cover"}:
+                    surface_class = "manhole"
+                elif model_class in {"pothole", "pothole_damage", "road_anomaly", ""}:
+                    # Older PulseGraph checkpoints only have one generic pothole class.
+                    surface_class = "pothole"
+                else:
+                    continue
                 x1, y1, x2, y2 = (int(value) for value in box.xyxy[0].tolist())
                 confidence = float(box.conf[0])
                 detections.append(
                     {
-                        "class": "pothole",
+                        "class": surface_class,
                         "confidence": round(confidence, 3),
                         "bbox": [x1, y1, x2, y2],
                         "evidence": "modèle de surface; vérification visuelle requise",
                     }
                 )
-                counts["pothole"] += 1
+                counts[surface_class] += 1
 
         traffic_result = self.traffic_model.predict(
             image,
@@ -170,6 +186,7 @@ class PulseRoadObserver:
     def _draw_boxes(self, image: np.ndarray, detections: list[dict]) -> np.ndarray:
         display_names = {
             "pothole": "trou candidat",
+            "manhole": "plaque d’égout",
             "water_candidate": "couleur eau ?",
             "person": "personne",
             "bicycle": "vélo",

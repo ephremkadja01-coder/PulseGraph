@@ -3,7 +3,7 @@ import time
 import networkx as nx
 from pulsegraph.routing.spatial_index import nearest_directed_edge_fast
 from pulsegraph.routing.dynamic_astar import time_dependent_astar, haversine_seconds
-from pulsegraph.routing.context_engine import predict_speed_multipliers_from_stgcn
+from pulsegraph.routing.context_engine import predict_abidjan_speed_multipliers
 
 LIVE_TELEMETRY_STORE: dict[tuple[int, int], dict] = {}
 
@@ -96,7 +96,7 @@ def step_realtime_navigation(
 ) -> dict:
     u, v = ingest_gps_probe(G, current_lat, current_lon, observed_speed_kmh, heading_deg=heading_deg)
     live_penalties = get_live_telemetry_penalties(G)
-    speed_mult = predict_speed_multipliers_from_stgcn(departure_hour=departure_hour, weather=weather)
+    speed_mult = predict_abidjan_speed_multipliers(departure_hour=departure_hour, weather=weather)
 
     if haversine_seconds(current_lat, current_lon, float(G.nodes[target_node]["y"]), float(G.nodes[target_node]["x"]), max_speed_kmh=36.0) <= 8.0 or v == target_node:
         return {"status": "arrived", "rerouted": False, "reason": "Vous êtes arrivé à destination.", "remaining_duration_min": 0.0, "remaining_distance_km": 0.0, "active_path": [target_node], "instructions": [], "live_probes_active": len(live_penalties)}

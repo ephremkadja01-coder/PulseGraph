@@ -1,28 +1,39 @@
+import asyncio
 import sys
+import hashlib
 import html
 import json
 import unicodedata
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 import folium
+import cv2
+import numpy as np
 from folium.plugins import LocateControl
 import osmnx as ox
 import streamlit as st
 from streamlit_folium import st_folium
 
 from pulsegraph.routing.abidjan_places import ABIDJAN_DIRECTORY
-from pulsegraph.routing.context_engine import predict_speed_multipliers_from_stgcn
+from pulsegraph.data.live_traffic_fusion import fetch_live_abidjan_weather
+from pulsegraph.routing.context_engine import estimate_fuel_and_cost, predict_abidjan_speed_multipliers
 from pulsegraph.routing.dynamic_astar import (
     precompute_graph_intelligence,
     snap_gps_to_directed_node,
     time_dependent_astar,
 )
+from pulsegraph.routing.vrp_optimizer import compute_toll_cost_fcfa
 from pulsegraph.routing.realtime_tracker import (
     extract_turn_by_turn_instructions,
     get_live_telemetry_penalties,
 )
+from pulsegraph.routing.vision_route_optimizer import PulseGraphRouter, RoadObservation
+from pulsegraph.vision.incident_store import RoadIncidentStore
+from pulsegraph.vision.road_observer import PulseRoadObserver
 
 
 st.set_page_config(
@@ -126,6 +137,7 @@ def calculate_route(
     weather: str,
     vehicle_type: str,
     avoid_bad_roads: bool,
+    avoid_tolls: bool,
     live_penalties: tuple,
     confirmed_blocked_edges: tuple,
     risk_aversion: float = 0.25,
@@ -134,12 +146,13 @@ def calculate_route(
         GRAPH,
         source=source_node,
         target=target_node,
-        speed_multipliers=predict_speed_multipliers_from_stgcn(
+        speed_multipliers=predict_abidjan_speed_multipliers(
             departure_hour=departure_hour,
             weather=weather,
         ),
         blocked_edges=set(confirmed_blocked_edges),
         risk_aversion=risk_aversion,
+        avoid_tolls=avoid_tolls,
         avoid_bad_roads=avoid_bad_roads,
         weather=weather,
         vehicle_type=vehicle_type,
@@ -149,6 +162,35 @@ def calculate_route(
 
 
 GRAPH = load_graph()
+
+
+@st.cache_data(show_spinner=False, ttl=600)
+def get_current_abidjan_weather() -> dict:
+    try:
+        return asyncio.run(fetch_live_abidjan_weather())
+    except Exception:
+        return {"weather": "unknown", "available": False}
+
+
+def estimated_route_cost(route: dict, vehicle_type: str) -> int:
+    fuel = estimate_fuel_and_cost(route["distance_km"], route["duration_min"], vehicle_type)
+    tolls, _ = compute_toll_cost_fcfa(GRAPH, route["path"], vehicle_type)
+    return fuel["fuel_cost_fcfa"] + tolls
+
+
+@st.cache_resource
+def get_incident_store():
+    return RoadIncidentStore()
+
+
+@st.cache_resource(show_spinner="Chargement des modèles de vision…")
+def get_road_observer():
+    return PulseRoadObserver()
+
+
+@st.cache_resource
+def get_vision_router(_graph):
+    return PulseGraphRouter(_graph)
 
 
 def _normalise_search_text(value: str) -> str:
@@ -338,12 +380,141 @@ with st.container(key="pg-floating-panel"):
                 format_func=lambda value: "Voiture" if value == "car" else "Moto",
                 horizontal=True,
             )
-            weather = st.selectbox(
-                "Conditions météo", ["clear", "light_rain", "heavy_rain"],
-                format_func={"clear": "Temps sec", "light_rain": "Pluie", "heavy_rain": "Forte pluie"}.get,
+            weather_choice = st.selectbox(
+                "Conditions météo", ["auto", "clear", "light_rain", "heavy_rain"],
+                format_func={"auto": "Automatique · météo actuelle", "clear": "Temps sec", "light_rain": "Pluie", "heavy_rain": "Forte pluie"}.get,
             )
+            live_weather = get_current_abidjan_weather() if weather_choice == "auto" else None
+            weather = (
+                live_weather.get("weather", "unknown")
+                if live_weather and live_weather.get("available") else
+                weather_choice if weather_choice != "auto" else "clear"
+            )
+            if live_weather and live_weather.get("available"):
+                st.caption(
+                    f"Météo actuelle : {live_weather['rain_mm']:.1f} mm de pluie · "
+                    f"{live_weather['temp_c']:.0f} °C (mise à jour toutes les 10 min)."
+                )
+            elif weather_choice == "auto":
+                st.caption("Météo indisponible; estimation météo sèche utilisée jusqu’au prochain accès réseau.")
             departure_hour = st.slider("Heure de départ", 0, 23, 17, format="%d h")
             avoid_bad_roads = st.checkbox("Privilégier les routes en meilleur état", value=False)
+            avoid_tolls = st.checkbox("Éviter les péages pour réduire le coût", value=False)
+            route_priority = st.radio(
+                "Classer les options par", ["time", "cost"],
+                format_func={"time": "Arrivée plus rapide", "cost": "Coût estimé plus bas"}.get,
+                horizontal=True,
+            )
+
+        incident_store = get_incident_store()
+        active_observations = incident_store.snapshot()
+        with st.expander(f"Signaler un danger · {len(active_observations)} actif(s)", expanded=False):
+            st.caption(
+                "Analyse une photo, puis indique le point de chaussée concerné. "
+                "Le signalement n’influence les trajets qu’après confirmation."
+            )
+            camera_image = st.camera_input("Prendre une photo", key="vision_camera")
+            uploaded_image = st.file_uploader(
+                "Ou choisir une image", type=["jpg", "jpeg", "png", "webp"], key="vision_upload"
+            )
+            image_file = camera_image or uploaded_image
+            if image_file is not None:
+                image_bytes = np.frombuffer(image_file.getvalue(), dtype=np.uint8)
+                image_hash = hashlib.sha256(image_bytes).hexdigest()
+                image_bgr = cv2.imdecode(image_bytes, cv2.IMREAD_COLOR)
+                if image_bgr is None:
+                    st.error("Impossible de lire cette image. Essaie un fichier JPG ou PNG.")
+                elif st.button("Analyser la photo", key="vision_analyze"):
+                    try:
+                        with st.spinner("Analyse des dégâts et du trafic…"):
+                            st.session_state.vision_result = get_road_observer().analyze_frame(image_bgr)
+                            st.session_state.vision_result_image_hash = image_hash
+                    except (RuntimeError, ValueError, OSError) as exc:
+                        st.error(f"L’analyse a échoué : {exc}")
+                vision_result = st.session_state.get("vision_result")
+                if (
+                    vision_result is not None
+                    and image_bgr is not None
+                    and st.session_state.get("vision_result_image_hash") == image_hash
+                ):
+                    st.image(vision_result["annotated_rgb"], caption="Résultat de l’analyse", use_container_width=True)
+                    counts = vision_result["counts"]
+                    st.caption(
+                        f"Nids-de-poule candidats : {counts['pothole']} · "
+                        f"zones couleur eau à vérifier : {counts['water_candidate']} · "
+                        f"véhicules vus : {counts['car'] + counts['motorcycle'] + counts['bus'] + counts['truck']}"
+                    )
+                    candidate_classes = []
+                    if counts["pothole"]:
+                        candidate_classes.append("pothole_damage")
+                    if counts["water_candidate"]:
+                        candidate_classes.append("water_candidate")
+                    candidate_classes.extend(["flood", "accident", "road_blocked"])
+                    incident_class = st.selectbox(
+                        "Type de danger à confirmer", candidate_classes,
+                        format_func={
+                            "pothole_damage": "Nid-de-poule",
+                            "water_candidate": "Zone d’eau à vérifier",
+                            "flood": "Inondation constatée",
+                            "accident": "Accident constaté",
+                            "road_blocked": "Route bloquée / fermée",
+                        }.get,
+                        key="vision_incident_class",
+                    )
+                    st.caption("Pour les types constatés manuellement, vérifie la situation sur place.")
+                    lat_col, lon_col, heading_col = st.columns(3)
+                    with lat_col:
+                        incident_lat = st.number_input(
+                            "Latitude du danger", min_value=-90.0, max_value=90.0,
+                            value=float(origin["lat"]), format="%.6f", key="vision_incident_lat",
+                        )
+                    with lon_col:
+                        incident_lon = st.number_input(
+                            "Longitude du danger", min_value=-180.0, max_value=180.0,
+                            value=float(origin["lon"]), format="%.6f", key="vision_incident_lon",
+                        )
+                    with heading_col:
+                        incident_heading = st.number_input(
+                            "Direction ° (facultatif)", min_value=0, max_value=360,
+                            value=0, step=5, key="vision_incident_heading",
+                        )
+                    if st.button("Confirmer et partager le signalement", key="vision_confirm", type="primary"):
+                        try:
+                            detection = next(
+                                (item for item in vision_result["detections"] if item["class"] == incident_class),
+                                {"class": incident_class, "confidence": None},
+                            )
+                            observation_id = str(uuid.uuid4())
+                            observation = RoadObservation.from_detection(
+                                detection,
+                                observation_id=observation_id,
+                                captured_at=datetime.now(timezone.utc),
+                                projected_lat=incident_lat,
+                                projected_lon=incident_lon,
+                                heading_deg=float(incident_heading) if incident_heading else None,
+                                confirmed=True,
+                            )
+                            incident_store.add(observation)
+                            st.session_state.setdefault("vision_report_ids", []).append(observation_id)
+                            st.session_state.vision_result = None
+                            st.success("Signalement confirmé. Les prochains calculs en tiendront compte.")
+                        except ValueError as exc:
+                            st.error(str(exc))
+            elif st.session_state.get("vision_result") is not None:
+                st.session_state.vision_result = None
+
+            my_report_ids = set(st.session_state.get("vision_report_ids", []))
+            my_active_reports = [item for item in active_observations if item.observation_id in my_report_ids]
+            if my_active_reports:
+                latest = my_active_reports[-1]
+                st.caption(
+                    f"Dernier signalement partagé : {latest.class_name.replace('_', ' ')} · "
+                    f"{latest.captured_at.astimezone().strftime('%H:%M')}"
+                )
+                if st.button("Retirer mon dernier signalement", key="vision_remove_latest"):
+                    incident_store.remove(latest.observation_id)
+                    st.session_state.vision_report_ids.remove(latest.observation_id)
+                    st.rerun()
 
         valid_search = bool(origin_matches and destination_matches)
         if st.button(
@@ -355,20 +526,46 @@ with st.container(key="pg-floating-panel"):
                 source_node = snap_gps_to_directed_node(GRAPH, origin["lat"], origin["lon"])
                 target_node = snap_gps_to_directed_node(GRAPH, destination["lat"], destination["lon"])
                 current_penalties = get_live_telemetry_penalties(GRAPH)
+                current_observations = incident_store.snapshot()
                 request_key = (
-                    source_node, target_node, departure_hour, weather, vehicle_type, avoid_bad_roads,
+                    source_node, target_node, departure_hour, weather, vehicle_type, avoid_bad_roads, avoid_tolls,
                     tuple(sorted(current_penalties.items())),
                     tuple(sorted(st.session_state.confirmed_blocked_edges)),
+                    current_observations,
                 )
                 generated_routes = []
                 seen_paths = set()
                 with st.spinner("On compare les itinéraires disponibles…"):
-                    for risk_aversion in (0.0, 0.25, 1.5):
-                        candidate = calculate_route(*request_key, risk_aversion)
-                        candidate_path = tuple(candidate["path"])
-                        if candidate["found"] and candidate_path not in seen_paths:
-                            seen_paths.add(candidate_path)
-                            generated_routes.append(candidate)
+                    if current_observations:
+                        fused = get_vision_router(GRAPH).plan_routes(
+                            (origin["lat"], origin["lon"]),
+                            (destination["lat"], destination["lon"]),
+                            observations=current_observations,
+                            departure_hour=departure_hour,
+                            weather=weather,
+                            vehicle_type=vehicle_type,
+                            avoid_bad_roads=avoid_bad_roads,
+                            avoid_tolls=avoid_tolls,
+                            speed_multipliers=predict_abidjan_speed_multipliers(
+                                departure_hour=departure_hour, weather=weather
+                            ),
+                            existing_hazard_penalties=current_penalties,
+                            existing_blocked_edges=tuple(st.session_state.confirmed_blocked_edges),
+                        )
+                        for candidate in fused["routes"]:
+                            candidate_path = tuple(candidate["path"])
+                            if candidate_path not in seen_paths:
+                                seen_paths.add(candidate_path)
+                                generated_routes.append(candidate)
+                        st.session_state.route_fusion_summary = fused["observation_fusion"]
+                    else:
+                        for risk_aversion in (0.0, 0.25, 1.5):
+                            candidate = calculate_route(*request_key[:-1], risk_aversion)
+                            candidate_path = tuple(candidate["path"])
+                            if candidate["found"] and candidate_path not in seen_paths:
+                                seen_paths.add(candidate_path)
+                                generated_routes.append(candidate)
+                        st.session_state.route_fusion_summary = None
                 generated_routes.sort(key=lambda candidate: candidate["duration_min"])
                 st.session_state.route_request_key = request_key
                 st.session_state.route_candidates = generated_routes
@@ -379,14 +576,16 @@ with st.container(key="pg-floating-panel"):
                 st.error(str(exc))
 
         live_penalties = get_live_telemetry_penalties(GRAPH)
+        live_observations = incident_store.snapshot()
         if valid_search:
             try:
                 request_key = (
                     snap_gps_to_directed_node(GRAPH, origin["lat"], origin["lon"]),
                     snap_gps_to_directed_node(GRAPH, destination["lat"], destination["lon"]),
-                    departure_hour, weather, vehicle_type, avoid_bad_roads,
+                    departure_hour, weather, vehicle_type, avoid_bad_roads, avoid_tolls,
                     tuple(sorted(live_penalties.items())),
                     tuple(sorted(st.session_state.confirmed_blocked_edges)),
+                    live_observations,
                 )
             except ValueError:
                 request_key = None
@@ -394,6 +593,12 @@ with st.container(key="pg-floating-panel"):
                 st.session_state.get("route_candidates", [])
                 if st.session_state.get("route_request_key") == request_key else []
             )
+            if route_priority == "cost":
+                route_candidates = sorted(
+                    route_candidates, key=lambda candidate: estimated_route_cost(candidate, vehicle_type)
+                )
+            else:
+                route_candidates = sorted(route_candidates, key=lambda candidate: candidate["duration_min"])
         else:
             request_key = None
             route_candidates = []
@@ -410,21 +615,35 @@ with st.container(key="pg-floating-panel"):
                 "Options disponibles", candidate_ids,
                 format_func=lambda index: (
                     f"Option {index + 1}  ·  {route_candidates[index]['duration_min']} min  ·  "
-                    f"{route_candidates[index]['distance_km']} km"
+                    f"{route_candidates[index]['distance_km']} km  ·  "
+                    f"{estimated_route_cost(route_candidates[index], vehicle_type):,} FCFA estimés"
                 ),
                 key="route_choice", label_visibility="collapsed",
             )
             route = route_candidates[selected_candidate]
         if route["found"]:
+            fuel_estimate = estimate_fuel_and_cost(
+                route["distance_km"], route["duration_min"], vehicle_type
+            )
+            toll_cost, tolls_crossed = compute_toll_cost_fcfa(GRAPH, route["path"], vehicle_type)
+            estimated_trip_cost = fuel_estimate["fuel_cost_fcfa"] + toll_cost
             st.markdown(
                 '<div class="pg-route-card">'
                 '<div class="pg-route-title">Itinéraire sélectionné</div>'
                 f'<div class="pg-route-values"><span class="pg-route-time">{route["duration_min"]} min</span>'
                 f'<span class="pg-route-distance">· {route["distance_km"]} km</span></div>'
-                '<div class="pg-route-note">Durée estimée selon les options choisies</div></div>',
+                f'<div class="pg-route-note">Carburant estimé : {fuel_estimate["fuel_cost_fcfa"]:,} FCFA'
+                f' · Péages : {toll_cost:,} FCFA · Total estimé : {estimated_trip_cost:,} FCFA</div>'
+                f'<div class="pg-route-note">Durée estimée selon les options choisies'
+                f'{" · " + ", ".join(tolls_crossed) if tolls_crossed else ""}</div></div>',
                 unsafe_allow_html=True,
             )
             directions = extract_turn_by_turn_instructions(GRAPH, route["path"])
+            fusion_summary = st.session_state.get("route_fusion_summary")
+            if fusion_summary and fusion_summary.get("matched_count", 0):
+                st.caption(
+                    f"Itinéraire ajusté avec {fusion_summary['matched_count']} signalement(s) routier(s) confirmé(s)."
+                )
             with st.expander("Consignes du trajet", expanded=False):
                 voice_text = ". ".join(
                     f"{step['instruction']}. Après environ {step['distance_m']} mètres"

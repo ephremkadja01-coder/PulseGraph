@@ -4,7 +4,7 @@ import math
 import json
 import networkx as nx
 import osmnx as ox
-from pulsegraph.config import CENTRALITY_PATH
+from pulsegraph.config import ABIDJAN_TRANSIT_FEATURES_PATH, CENTRALITY_PATH
 from pulsegraph.routing.context_engine import (
     ABIDJAN_TOLL_BRIDGES,
     VEHICLE_PROFILES,
@@ -32,6 +32,13 @@ def precompute_graph_intelligence(G: nx.MultiDiGraph) -> nx.MultiDiGraph:
 
     centrality_scores = load_centrality_scores()
     max_bc = max(centrality_scores.values()) if centrality_scores else 1.0
+    transit_edges = {}
+    if ABIDJAN_TRANSIT_FEATURES_PATH.is_file():
+        try:
+            with ABIDJAN_TRANSIT_FEATURES_PATH.open("r", encoding="utf-8") as f:
+                transit_edges = json.load(f).get("edges", {})
+        except (OSError, ValueError):
+            transit_edges = {}
 
     for u, v, _, data in G.edges(keys=True, data=True):
         mid_lat = 0.5 * (float(G.nodes[u]["y"]) + float(G.nodes[v]["y"]))
@@ -41,6 +48,17 @@ def precompute_graph_intelligence(G: nx.MultiDiGraph) -> nx.MultiDiGraph:
 
         data["norm_bc"] = (bc_raw / max_bc) if max_bc > 0 else 0.0
         data["gbaka_friction"] = compute_gbaka_friction_factor(mid_lat, mid_lon)
+        transit = transit_edges.get(f"{u}->{v}", {})
+        data["gbaka_route_count"] = int(transit.get("gbaka_route_count", 0))
+        data["woro_route_count"] = int(transit.get("woro_route_count", 0))
+        data["informal_stop_count"] = int(transit.get("informal_stop_count", 0))
+        # The 2021 GTFS describes route exposure, not measured traffic volume.
+        # Keep its influence bounded until local speed observations calibrate it.
+        route_exposure = min(1.0, math.log1p(data["gbaka_route_count"] + data["woro_route_count"]) / math.log(16.0))
+        stop_exposure = min(1.0, data["informal_stop_count"] / 3.0)
+        data["gbaka_friction"] = max(
+            data["gbaka_friction"], 0.25 * route_exposure + 0.20 * stop_exposure
+        )
         data["is_shortcut_road"] = ("tertiary" in hw) or ("unclassified" in hw)
 
     G.graph["pg_indexed"] = True

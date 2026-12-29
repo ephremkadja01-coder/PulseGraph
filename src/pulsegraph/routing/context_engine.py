@@ -1,10 +1,4 @@
-import functools
-import json
 import math
-import numpy as np
-import torch
-from pulsegraph.config import MODEL_WEIGHTS_PATH, SCALER_PATH, TRAFFIC_DATA_PATH
-from pulsegraph.models.stgcn import PulseSTGCN
 
 ABIDJAN_LANDMARKS = {
     "plateau_centre": {"name": "Plateau - Cité Administrative / Commerce", "lat": 5.3265, "lon": -4.0205},
@@ -86,56 +80,43 @@ def compute_gbaka_friction_factor(lat: float, lon: float) -> float:
     return round(max_f, 3)
 
 
-@functools.lru_cache(maxsize=64)
-def predict_speed_multipliers_from_stgcn(
+def predict_abidjan_speed_multipliers(
     departure_hour: int = 17,
     weather: str = "clear",
 ) -> dict[int, float]:
+    """Return a transparent Abidjan prior for the next four 15-minute slots.
+
+    The checked-in STGCN is trained with METR-LA observations. Its 207 sensor
+    nodes do not correspond to Abidjan roads, so applying its output here would
+    give a false city-specific forecast. Local GPS probes are applied separately
+    by the routing layer; this function supplies only a coarse time/weather prior
+    until an Abidjan training set is available.
+    """
     weather_cfg = WEATHER_PROFILES.get(weather, WEATHER_PROFILES["clear"])
-    slot_288 = int((departure_hour % 24) * 12)
+    try:
+        from pulsegraph.models.abidjan_inference import predict_abidjan_speed_multipliers as predict_local
 
-    if MODEL_WEIGHTS_PATH.exists() and SCALER_PATH.exists() and TRAFFIC_DATA_PATH.exists():
-        with open(SCALER_PATH, "r", encoding="utf-8") as f:
-            scaler = json.load(f)
-        data = np.load(TRAFFIC_DATA_PATH)
-        speeds = data["speeds"]
-        adj_norm = torch.tensor(data["adj"], dtype=torch.float32)
+        local_forecast = predict_local(departure_hour, weather)
+        if local_forecast is not None:
+            return local_forecast
+    except (ImportError, OSError, RuntimeError, ValueError, KeyError):
+        # A stale or unavailable trained forecast must not prevent route planning.
+        pass
+    multipliers = {}
+    for slot in range(4):
+        hour = (departure_hour + slot * 0.25) % 24
+        # Smooth rush-hour prior rather than a discontinuous all-hour penalty.
+        morning_peak = math.exp(-0.5 * ((hour - 8.0) / 1.15) ** 2)
+        evening_peak = math.exp(-0.5 * ((hour - 17.5) / 1.5) ** 2)
+        rush_intensity = min(1.0, max(morning_peak, evening_peak))
+        baseline = 0.94 - 0.32 * rush_intensity
+        adjusted = baseline * weather_cfg["speed_factor"] - weather_cfg["extra_congestion"]
+        multipliers[slot] = round(max(0.22, min(1.0, adjusted)), 3)
+    return multipliers
 
-        start_idx = max(0, slot_288 - 12)
-        hist_speeds = speeds[start_idx : start_idx + 12]
-        if len(hist_speeds) < 12:
-            hist_speeds = speeds[:12]
 
-        _, num_nodes = speeds.shape
-        t_idx = np.arange(start_idx, start_idx + 12)
-        tod_sin = np.repeat(np.sin(2 * np.pi * (t_idx % 288) / 288.0)[:, None], num_nodes, axis=1)
-        tod_cos = np.repeat(np.cos(2 * np.pi * (t_idx % 288) / 288.0)[:, None], num_nodes, axis=1)
-
-        speeds_norm = (hist_speeds - scaler["mean"]) / scaler["std"]
-        x_np = np.stack([speeds_norm, tod_sin, tod_cos], axis=-1).astype(np.float32)
-        x_tensor = torch.tensor(x_np).unsqueeze(0)
-
-        model = PulseSTGCN(in_features=3, hidden_channels=32, seq_len=12, horizon=12)
-        model.load_state_dict(torch.load(MODEL_WEIGHTS_PATH, map_location="cpu"))
-        model.eval()
-
-        with torch.no_grad():
-            preds_norm = model(x_tensor, adj_norm).squeeze(0).numpy()
-
-        preds_kmh = preds_norm * scaler["std"] + scaler["mean"]
-        free_flow_ref = 65.0
-
-        multipliers = {}
-        for slot in range(4):
-            chunk_kmh = float(np.mean(preds_kmh[slot * 3 : (slot + 1) * 3]))
-            ratio = (chunk_kmh / free_flow_ref) * weather_cfg["speed_factor"] - weather_cfg["extra_congestion"]
-            multipliers[slot] = round(max(0.20, min(1.05, ratio)), 3)
-        return multipliers
-
-    is_rush = (7 <= departure_hour <= 9) or (16 <= departure_hour <= 19)
-    base = 0.62 if is_rush else 0.94
-    adj_base = max(0.22, base * weather_cfg["speed_factor"] - weather_cfg["extra_congestion"])
-    return {0: round(adj_base, 3), 1: round(adj_base * 0.92, 3), 2: round(adj_base * 0.90, 3), 3: round(adj_base * 0.96, 3)}
+# Kept for existing callers; this is no longer an STGCN prediction.
+predict_speed_multipliers_from_stgcn = predict_abidjan_speed_multipliers
 
 
 def estimate_fuel_and_cost(

@@ -16,6 +16,9 @@ LAPLACIAN_PATH = PROCESSED_DIR / "L_normalized.npz"
 CENTRALITY_PATH = PROCESSED_DIR / "centrality_report.json"
 
 TRAFFIC_DATA_PATH = RAW_DIR / "metr_la.npz"
+ABIDJAN_GTFS_PATH = RAW_DIR / "abidjan_transport" / "abidjan_gtfs_2021.zip"
+ABIDJAN_TRANSIT_FEATURES_PATH = PROCESSED_DIR / "abidjan_transit_edge_features.json"
+ABIDJAN_TRAFFIC_PROBES_PATH = RAW_DIR / "abidjan_traffic_probes.csv"
 SCALER_PATH = PROCESSED_DIR / "scaler_stats.json"
 MODEL_WEIGHTS_PATH = MODELS_DIR / "pulse_stgcn.pt"
 

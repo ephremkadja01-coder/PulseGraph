@@ -1,9 +1,12 @@
 
 # Python & Pytest caches
+.venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 cache/
 /data/vision/
+/data/raw/abidjan_transport/gtfs_2021/
+/data/raw/abidjan_traffic_probes.csv
 /runs/
 /yolo11s.pt
